@@ -1,0 +1,125 @@
+# ShipSafe
+**AI writes the code. ShipSafe checks it before you ship it.**
+
+## 1. Problem
+More people build software with AI tools and accept code without reading all of it. That code can contain a leaked password, an unsafe pattern, or a package name the AI invented. Attackers can register invented names and publish malware under them ("slopsquatting").
+
+- About 20% of samples in a USENIX Security 2025 study referenced packages that did not exist (as summarised by the Cloud Security Alliance): https://labs.cloudsecurityalliance.org/research/csa-research-note-ai-generated-code-vulnerability-surge-2026/
+- A 2026 re-test of five newer models still reported 4.62% to 6.10%: https://codex.danielvaughan.com/2026/06/16/slopsquatting-hallucinated-packages-codex-cli-supply-chain-defence-pretooluse-hooks-lockfile-discipline/
+
+Check the original papers before quoting numbers to judges.
+
+## 2. Solution in three steps
+| Step | What the user sees |
+|---|---|
+| 1. Find | Paste a GitHub URL or upload a ZIP |
+| 2. Explain | A verdict, then each problem in plain words with a fix |
+| 3. Prove | Scan again and see what was fixed, what remains and what is new |
+
+**Users:** students, beginner developers, small teams, and Poridhi learners using Puku.
+
+## 3. Scanners
+| Scanner | Finds | How |
+|---|---|---|
+| Secrets | API keys, tokens, passwords, private keys, committed .env | Patterns plus randomness check; values always masked |
+| Packages | Not found on the public registry, very new, name close to a popular package, install scripts | npm and PyPI registry lookups of package.json and requirements.txt |
+| Known vulnerabilities | Published advisories for pinned versions | OSV API (https://api.osv.dev) |
+| Risky code | SQL built from strings, eval, shell=True, unsafe HTML, TLS checks off, open CORS, hard-coded signing secret | Semgrep with our own small rule set, for Python and JavaScript/TypeScript |
+
+A package "not found" may be private. Say "not found on the public registry", not "malware". "Very new" and "similar name" are warnings only.
+
+## 4. Verdict
+| Verdict | Rule |
+|---|---|
+| Do not ship | Any critical or high finding |
+| Review before shipping | Only medium or low findings |
+| No known issues found | All scanners finished with no findings |
+| Scan incomplete | A scanner failed or files were skipped, with no high finding |
+
+Never say "safe" or "secure". A clean scan only covers what ShipSafe checks.
+
+## 5. Where AI is used
+- Explains a finding in simple English or Bangla and suggests a code change.
+- Produces a "Fix with Puku" prompt. This works even without any AI API.
+- The AI **never** decides the verdict and never changes findings.
+- Secrets are masked before anything is sent. Code is treated as data, never as instructions.
+- Any compatible model API can be set with AI_BASE_URL, AI_API_KEY and AI_MODEL. Without it, built-in explanations are shown. Ask Poridhi whether they provide an API for Puku models.
+
+## 6. Screens
+| Screen | Content |
+|---|---|
+| Home | One input box, a ZIP upload and a Scan button |
+| Progress | The four scanners ticking off live |
+| Report | Large verdict, counts, findings worst first |
+| Finding | File and line, masked snippet, why it matters, fix, copy Puku prompt |
+| Compare | Fixed, remaining, new |
+| History | Past scans and most common problems |
+
+**Design:** dark navy #0B1220, panels #131D31, text #EAF0FA, accent #4F9CF9, red #F0616D, amber #F2B84B, green #46C08A. Large type, lots of space, icons plus words. Works on a phone.
+
+## 7. Architecture
+```
+Browser / CLI / GitHub Action
+          |
+   FastAPI on 0.0.0.0:8080  (also serves the React app)
+          |
+   fetch code -> 4 scanners -> findings -> verdict
+                                  |-> AI explainer (optional)
+          |
+        SQLite
+```
+| Part | Choice |
+|---|---|
+| Frontend | React, TypeScript, Vite, Tailwind |
+| Backend | Python, FastAPI, Pydantic |
+| Scanners | Python modules, Semgrep |
+| Database | SQLite |
+| Tests | pytest, Playwright |
+
+```
+shipsafe/
+  backend/app/  main.py fetch.py models.py verdict.py ai.py db.py scanners/ rules/
+  backend/tests/
+  frontend/src/ pages/ components/ api.ts
+  scripts/make_demo.py
+  docs/  AGENTS.md  README.md
+```
+
+**Data:** scans (id, source, status, verdict, created_at), findings (id, scan_id, scanner, rule, severity, file, line, masked_snippet, fingerprint). Uploaded code is deleted after the scan.
+
+**API:** `POST /api/scans`, `GET /api/scans/{id}`, `POST /api/findings/{id}/explain`, `GET /api/scans/{id}/compare/{old_id}`, `GET /api/history`.
+
+## 8. ShipSafe's own safety
+- **Never run scanned code** and never install its packages.
+- Accept only https://github.com URLs, or a ZIP. Block path tricks and symlinks. Limit size, file count and time.
+- Do not use configuration or rule files from the scanned project.
+- Mask secrets in the database, logs, API and screen.
+- Password on the web app and a rate limit, because the Load Balancer URL is public.
+- A leaked secret must be **changed at its provider**. Deleting it from code is not enough, since Git history keeps it. ShipSafe scans current files only.
+
+## 9. Demo app
+`scripts/make_demo.py` creates a small flawed app in an ignored folder: a fake password, a fake key, SQL injection, an unsafe command and an invented package name confirmed absent from the registry. Nothing is installed. Generating it keeps fake secrets out of your repository.
+
+## 10. Run on Poridhi lab
+Build the frontend, start the backend on port 8080, run `ifconfig`, copy the **wt0** address, and expose it with port 8080 in Load Balancer.
+
+## 11. Done when
+- The demo app gets "Do not ship" with every planted flaw on the correct line.
+- A fixed copy shows those findings as fixed.
+- A failed registry or OSV call shows "Scan incomplete", never clean.
+- No full secret appears in the database, logs or responses.
+- A fresh clone runs with the README.
+
+## 12. Three-minute demo
+1. "AI wrote this app. Would you ship it?"
+2. Scan: red **Do not ship**.
+3. Open the invented package and explain the risk in two sentences.
+4. Copy the Puku fix prompt and let the agent fix the code.
+5. Scan again and show the comparison.
+6. Show one finding from the field report about the Puku agent.
+
+## 13. Likely questions
+- **How is this different from Snyk, Socket or Semgrep?** They are mature and broader. ShipSafe gives beginners one verdict, plain explanations and a fix-and-rescan loop.
+- **Does it find everything?** No. State the four things it checks.
+- **What if the AI is wrong?** It only explains; rules decide, and the rescan checks.
+- **Where does the code go?** Deleted after scanning. Only masked snippets are stored or sent to AI.
