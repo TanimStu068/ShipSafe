@@ -47,4 +47,5 @@ ShipSafe only checks what is listed above. A clean result does not prove that an
 
 ## Documentation
 - [Project blueprint](docs/ShipSafe-Blueprint.md)
-- [Puku agent field report](docs/PUKU_FIELD_REPORT.md) (created during setup)
+- [Project_overview](docs/ShipSafe-Complete.pdf)
+- [Project_prompts](docs/ShipSafe-Prompts.md)
