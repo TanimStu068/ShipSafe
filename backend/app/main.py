@@ -42,6 +42,7 @@ from .config import (
 )
 from .db import ScanStore
 from .compare import compare_scans
+from .demo import DemoUnavailable, generate_demo_tree, is_demo_source
 from .explanations import LANGUAGES, normalise_language, rule_help
 from .fetch import IntakeError, SourceTree, load_from_github, load_from_zip
 from .fixes import FixStore, generate_fix
@@ -232,6 +233,29 @@ def create_app() -> FastAPI:
         else:
             tree = load_from_github(url or "")
         return _store_scan(store, tree)
+
+    @app.post(f"{API_PREFIX}/scans/demo", status_code=status.HTTP_201_CREATED)
+    def scan_demo(request: Request) -> dict[str, object]:
+        """Generate ShipSafe's own demo app, scan it, and return the report.
+
+        The app is written to a temporary folder by ``scripts/make_demo.py``,
+        read as data exactly like an uploaded ZIP, and deleted before this
+        function returns. Nothing in it is ever executed and none of its
+        packages is ever installed. The stored source and a fixed note say the
+        findings are planted flaws rather than problems in the reader's code.
+        """
+        require_login(request, load_settings(), sessions)
+        _take_scan_slot(scan_slots)
+        try:
+            tree = generate_demo_tree()
+            return _store_scan(store, tree)
+        except DemoUnavailable as error:
+            logger.error("the demo scan could not start")
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(error)
+            ) from error
+        finally:
+            scan_slots.release()
 
     @app.post(f"{API_PREFIX}/scans/progress", status_code=status.HTTP_202_ACCEPTED)
     def start_scan_with_progress(
@@ -580,6 +604,14 @@ def _tree_for_rescan(store: ScanStore, scan_id: str) -> SourceTree:
             status_code=status.HTTP_404_NOT_FOUND, detail="Scan not found."
         )
     source = str(record.get("source", ""))
+    if is_demo_source(source):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "This scan was of ShipSafe's own demo app, which is deleted when "
+                "the scan ends. Press “Try a vulnerable app” to generate a new one."
+            ),
+        )
     if not source.startswith("github:"):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,

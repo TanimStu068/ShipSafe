@@ -37,6 +37,39 @@ test.describe("ShipSafe screens", () => {
     expect(await hasHorizontalOverflow(page)).toBe(false);
   });
 
+  test("Try a vulnerable app scans the planted demo and labels the flaws", async ({
+    page,
+  }) => {
+    await expect(
+      page.getByRole("heading", { name: "See it on a flawed app" }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Try a vulnerable app" }).click();
+
+    await expect(page.getByRole("heading", { name: "Verdict" })).toBeVisible({
+      timeout: 90_000,
+    });
+    // The report says the findings are planted, not problems in the reader's code.
+    await expect(page.getByRole("note")).toContainText("Planted flaws");
+    await expect(
+      page.getByRole("heading", { name: "Planted flaws to look at first" }),
+    ).toBeVisible();
+    await expect(page.getByText("Planted flaw", { exact: true }).first()).toBeVisible();
+    await expect(page.getByText("Do not ship").first()).toBeVisible();
+    // The planted source is named in the verdict line, not shown as a raw path.
+    // The same phrase appears in the stored note, so the line is matched exactly.
+    await expect(
+      page.getByText(
+        "Scanned ShipSafe's own demo app, generated for this run and then deleted.",
+        { exact: true },
+      ),
+    ).toBeVisible();
+    // The note the server stored says the same thing.
+    await expect(
+      page.getByText(/Every finding here is a flaw planted on purpose/),
+    ).toBeVisible();
+    expect(await hasHorizontalOverflow(page)).toBe(false);
+  });
+
   test("Home refuses a scan with no input", async ({ page }) => {
     await page.getByRole("button", { name: "Scan", exact: true }).click();
     await expect(page.getByRole("alert")).toContainText(

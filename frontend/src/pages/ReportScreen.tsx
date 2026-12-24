@@ -1,5 +1,11 @@
 import { useState } from "react";
-import { getHistory, type Finding, type HistoryEntry, type ScanReport } from "../api";
+import {
+  getHistory,
+  isPlantedDemo,
+  type Finding,
+  type HistoryEntry,
+  type ScanReport,
+} from "../api";
 import {
   Button,
   CodeText,
@@ -69,7 +75,11 @@ export function ReportScreen({
           detail="None of the four scanners reported anything for this code."
         />
       ) : (
-        <PrioritisedFindings findings={report.findings} onOpenFinding={onOpenFinding} />
+        <PrioritisedFindings
+          findings={report.findings}
+          onOpenFinding={onOpenFinding}
+          planted={isPlantedDemo(report.source)}
+        />
       )}
 
       <NotesPanel report={report} />
@@ -107,6 +117,7 @@ function ActionsPanel({
   const [others, setOthers] = useState<HistoryEntry[] | null>(null);
   const [pickError, setPickError] = useState<string | null>(null);
   const isGithub = report.source.startsWith("github:");
+  const planted = isPlantedDemo(report.source);
 
   async function openPicker() {
     setPickError(null);
@@ -124,6 +135,11 @@ function ActionsPanel({
       <div className="flex flex-wrap gap-3">
         {isGithub ? (
           <Button onClick={() => onRescan(report.id)}>Rescan</Button>
+        ) : planted ? (
+          <p className="text-[#9FB0CC]">
+            The demo app is deleted after its scan. Press “Try a vulnerable app”
+            on Home to generate a fresh one.
+          </p>
         ) : (
           <p className="text-[#9FB0CC]">
             Uploaded code is deleted after its scan, so upload the ZIP again to compare.
@@ -153,7 +169,13 @@ function ActionsPanel({
           {others.map((entry) => (
             <li key={entry.id}>
               <Button variant="quiet" onClick={() => onCompare(report.id, entry.id)}>
-                Compare with {entry.source === "zip" ? "an uploaded ZIP" : entry.source} ·{" "}
+                Compare with{" "}
+                {isPlantedDemo(entry.source)
+                  ? "an earlier demo app"
+                  : entry.source === "zip"
+                    ? "an uploaded ZIP"
+                    : entry.source}{" "}
+                ·{" "}
                 {entry.finding_count} findings
               </Button>
             </li>
@@ -167,9 +189,19 @@ function ActionsPanel({
 function VerdictPanel({ report }: { report: ScanReport }) {
   const scanners = report.scanner_states;
   const skipped = report.skipped_files;
+  const planted = isPlantedDemo(report.source);
   return (
     <Panel className="flex flex-col gap-4">
       <Heading level={1}>Verdict</Heading>
+      {planted && (
+        <p
+          role="note"
+          className="rounded-lg border border-[#F2B84B] px-3 py-2 font-semibold text-[#F2B84B]"
+        >
+          Planted flaws: every finding below is a flaw ShipSafe put into its own
+          demo app on purpose. None of them is a problem in your code.
+        </p>
+      )}
       <TrafficLight verdict={report.verdict} />
       <p className="text-[#9FB0CC]">{VERDICT_HELP[report.verdict] ?? ""}</p>
 
@@ -190,7 +222,13 @@ function VerdictPanel({ report }: { report: ScanReport }) {
         </p>
       )}
       <p className="text-sm text-[#9FB0CC]">
-        Scanned {report.source === "zip" ? "an uploaded ZIP" : report.source}.
+        Scanned{" "}
+        {planted
+          ? "ShipSafe's own demo app, generated for this run and then deleted"
+          : report.source === "zip"
+            ? "an uploaded ZIP"
+            : report.source}
+        .
       </p>
     </Panel>
   );
@@ -227,31 +265,43 @@ function CountsPanel({ report }: { report: ScanReport }) {
 function PrioritisedFindings({
   findings,
   onOpenFinding,
+  planted,
 }: {
   findings: Finding[];
   onOpenFinding: (findingId: string) => void;
+  planted: boolean;
 }) {
   const { first, rest } = splitFixFirst(findings);
+  const label = planted ? "Planted flaws, worst first" : "Fix these first";
   return (
     <>
       <FindingsList
-        title="Fix these first"
+        title={planted ? "Planted flaws to look at first" : "Fix these first"}
         description={
-          "The findings most worth acting on: worst severity first, and inside " +
-          "one severity a leaked secret or a package missing from the public " +
-          "registry comes before anything else."
+          planted
+            ? "These are the planted flaws ShipSafe wrote into its own demo app, " +
+              "worst severity first. They are examples, not problems in your code."
+            : "The findings most worth acting on: worst severity first, and inside " +
+              "one severity a leaked secret or a package missing from the public " +
+              "registry comes before anything else."
         }
-        listLabel="Fix these first"
+        listLabel={label}
         findings={first}
         onOpenFinding={onOpenFinding}
+        planted={planted}
       />
       {rest.length > 0 && (
         <FindingsList
-          title="All other findings"
-          description="Every remaining finding, worst severity first."
-          listLabel="All other findings"
+          title={planted ? "All other planted flaws" : "All other findings"}
+          description={
+            planted
+              ? "Every remaining planted flaw, worst severity first."
+              : "Every remaining finding, worst severity first."
+          }
+          listLabel={planted ? "All other planted flaws" : "All other findings"}
           findings={rest}
           onOpenFinding={onOpenFinding}
+          planted={planted}
         />
       )}
     </>
@@ -264,12 +314,14 @@ function FindingsList({
   listLabel,
   findings,
   onOpenFinding,
+  planted = false,
 }: {
   title: string;
   description: string;
   listLabel: string;
   findings: Finding[];
   onOpenFinding: (findingId: string) => void;
+  planted?: boolean;
 }) {
   return (
     <Panel className="flex flex-col gap-5">
@@ -295,6 +347,11 @@ function FindingsList({
                 </span>
               </span>
               <span className="font-semibold">{finding.rule}</span>
+              {planted && (
+                <span className="text-sm font-semibold text-[#F2B84B]">
+                  Planted flaw
+                </span>
+              )}
               <CodeText>{finding.masked_snippet}</CodeText>
               <span className="text-sm text-[#4F9CF9]">Open finding →</span>
             </button>

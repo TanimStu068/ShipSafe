@@ -2308,3 +2308,104 @@ trial, README, this report, commit and push.
 - The trial server, trial database and trial ZIP lived under `/tmp`; nothing
   was written into this repository by a trial. The trial server was stopped
   after the run.
+
+## Task 17 - "Try a vulnerable app" on the home page
+
+**The request**
+Add a "Try a vulnerable app" button on the home page. It generates the demo app
+with `scripts/make_demo.py` in a temporary folder, scans it and cleans up. It
+must never run the demo code. Label the results as planted flaws. Then tests, run
+all test suites, try it in the browser or terminal, update the README, log
+honestly here, commit and push.
+
+**What was built**
+- `backend/app/demo.py` (new). `generate_demo_tree()` creates a temporary folder,
+  runs `scripts/make_demo.py` into it, reads the result with the ordinary folder
+  intake, and deletes the folder in a `finally` block. The returned tree is an
+  ordinary `SourceTree`, so the four scanners run over it unchanged.
+- The only command run is ShipSafe's own generator script. It is passed as an
+  argument list with no shell, with a fixed environment
+  (`PATH`, `LANG`, `PYTHONDONTWRITEBYTECODE`, `PYTHONNOUSERSITE`) and a 30-second
+  timeout. Nothing from the generated app reaches the command line.
+- The generated files are only ever read as text. No package is installed and
+  no file from the app is executed, imported or evaluated.
+- The tree's source is `demo:planted-flaws` and its first note is ShipSafe's
+  fixed wording that the findings are planted flaws, not problems in the
+  reader's code.
+- `backend/app/main.py`: `POST /api/scans/demo` (login required) generates,
+  scans, stores and returns the report. A missing or failing generator answers
+  `503` with ShipSafe's own message; the generator's own output is never
+  surfaced. A demo scan cannot be rescanned (`409`), because the app is gone by
+  the time the scan is stored.
+- `frontend/src/pages/HomeScreen.tsx`: a "See it on a flawed app" panel with the
+  **Try a vulnerable app** button and the plain statement that nothing is run
+  and none of its packages is installed.
+- `frontend/src/App.tsx`: the button sends one request and opens the report the
+  server returns, with a busy label and a server-message error state.
+- `frontend/src/pages/ReportScreen.tsx`: a demo report shows a "Planted flaws"
+  note under the verdict, a "Planted flaw" marker on every finding row, list
+  titles "Planted flaws to look at first" and "All other planted flaws", and a
+  source line saying the app was generated for this run and then deleted. An
+  ordinary scan keeps its existing wording.
+
+**Tests**
+- `backend/tests/test_demo.py` (14 new cases): only ShipSafe's own generator
+  runs and never through a shell, with the fixed environment and timeout; the
+  tree is read as data with no install or build output; the temporary folder is
+  deleted after a successful read, after a failed read, and after a failed
+  generator; a generator timeout and a missing generator each give ShipSafe's
+  own message and no generator output; the source and first note say the flaws
+  are planted; the generated tree really carries the planted flaws; the endpoint
+  needs a login; the stored report is labelled as planted and reads back the
+  same; no raw generated secret reaches the response; a missing generator gives
+  `503`; and a demo scan cannot be rescanned.
+- `frontend/tests/screens.spec.ts` (1 new case, run on both projects): the Home
+  panel and button are present, pressing the button opens a real report with
+  the planted-flaw note, the planted list titles, a "Planted flaw" marker, the
+  generated-then-deleted source line, and no horizontal overflow.
+
+**Verification**
+- Backend, full suite: **732 passed, 1 warning in 52.01s**, exit 0.
+- Frontend: `npx tsc --noEmit` exit 0; `npm run build` exit 0.
+- Browser, full suite against a real backend on a trial database under `/tmp`:
+  **112 passed (1.9m)**, exit 0, across `phone-360` and desktop. The suite was
+  110 before this task; the 2 new cases are the demo journey on each project.
+
+**Real trial, in detail**
+- A real backend was started with `APP_PORT=8099` and a throwaway database
+  under `/tmp`. `POST /api/login` returned HTTP 200.
+- `POST /api/scans/demo` returned HTTP 201 with `source: demo:planted-flaws`,
+  verdict `Do not ship`, 16 findings, and the planted-flaws note first. The
+  rules were `aws-access-key-id`, `committed-env-secret`, `github-token`,
+  `hardcoded-secret`, `known-vulnerability`, `package-not-found`,
+  `python-hardcoded-signing-secret`, `python-sql-string-building` and
+  `python-subprocess-shell-true`.
+- After the request, no generated demo folder was left on disk.
+- In the browser, the Home screen loaded, the button was pressed, and the report
+  opened with the planted-flaw note, the planted list titles and a "Planted
+  flaw" marker on every finding, at 360 px and at 1280 px.
+
+**Errors and fixes**
+- The first full browser run failed on the new case at both widths: the
+  assertion `getByText(/ShipSafe's own demo app, generated for this run/)`
+  matched two elements, the verdict's source line and the stored note. The
+  assertion now matches the verdict line exactly and asserts the note with its
+  own phrase. The targeted rerun passed both projects, and the full suite
+  passed afterwards.
+- The rescan refusal for a demo source was added to `_tree_for_rescan` after
+  the first draft of `backend/app/demo.py`, and the new backend test
+  `test_a_demo_scan_cannot_be_rescanned` was written against it. The full
+  backend suite was run once, after that edit, and passed.
+
+**Not done, or worth knowing**
+- A demo scan cannot be rescanned and **Generate fix** is refused for its
+  findings, because the app is deleted before the scan is stored. The Report
+  screen says so instead of offering a button that would fail.
+- The demo journey uses the live npm, PyPI and OSV lookups, exactly as a real
+  scan does, so a trial can be slower offline. The backend tests replace those
+  lookups with recorded answers.
+- The generator runs under the server's own interpreter, not a separate
+  sandbox. It is ShipSafe's own script, shipped in this repository, and it only
+  writes text files; it is not affected by anything in a scanned project.
+- The trial server, trial database and trial files lived under `/tmp`; nothing
+  was written into this repository by a trial.

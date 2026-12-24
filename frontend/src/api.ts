@@ -27,6 +27,11 @@ export type Finding = {
 
 export type Counts = Record<Severity, number>;
 
+/** True when a stored scan is one of ShipSafe's own demo scans of planted flaws. */
+export function isPlantedDemo(source: string): boolean {
+  return source.startsWith("demo:");
+}
+
 export type ScanReport = {
   id: string;
   source: string;
@@ -256,6 +261,15 @@ export function startScan(input: {
 
 export function getScanProgress(jobId: string): Promise<ScanJob> {
   return request<ScanJob>(`/api/scans/progress/${encodeURIComponent(jobId)}`);
+}
+
+/**
+ * Generate ShipSafe's own demo app on the server, scan it, and return the
+ * report. The server writes the app to a temporary folder, reads it as data,
+ * and deletes the folder; nothing in it is ever run or installed.
+ */
+export function scanDemo(): Promise<ScanReport> {
+  return request<ScanReport>("/api/scans/demo", { method: "POST" });
 }
 
 export function getScan(scanId: string): Promise<ScanReport> {

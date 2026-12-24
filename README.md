@@ -23,6 +23,7 @@ ShipSafe never executes scanned code, never installs packages from a scanned pro
 - [Project layout](#project-layout)
 - [Quick start](#quick-start)
 - [Configuration](#configuration)
+- [Try a vulnerable app](#try-a-vulnerable-app)
 - [Demo app](#demo-app)
 - [Command line](#command-line)
 - [Deep history scan](#deep-history-scan)
@@ -56,7 +57,7 @@ Important interpretation rules:
 
 ## Product walkthrough
 
-1. **Find** — enter a public `https://github.com/<owner>/<repo>` URL or upload a ZIP.
+1. **Find** — enter a public `https://github.com/<owner>/<repo>` URL, upload a ZIP, or press **Try a vulnerable app** to scan ShipSafe's own planted demo.
 2. **Follow** — watch the four scanner states update on the Progress screen.
 3. **Understand** — read the traffic light, the severity counts, the "Fix these first" list, and every other finding below it.
 4. **Explain** — open a finding for its masked source line, the fixed story, why it matters, and how to fix it.
@@ -301,6 +302,7 @@ ShipSafe/
 │   │   ├── main.py                  FastAPI routes, middleware, static serving
 │   │   ├── auth.py                  Sessions and login limiter
 │   │   ├── fetch.py                 GitHub, ZIP, and folder intake
+│   │   ├── demo.py                  "Try a vulnerable app": generate, read, delete
 │   │   ├── manifests.py             package.json and requirements parsing
 │   │   ├── registries.py            npm, PyPI, and OSV clients
 │   │   ├── scan.py                  Scanner orchestration and coverage
@@ -401,9 +403,30 @@ All three AI variables must be set before the model explainer is used. With any 
 
 Copy `.env.example` to `.env` for local settings. `.env`, SQLite databases, virtual environments, frontend build output, and the generated demo app are ignored by Git.
 
+## Try a vulnerable app
+
+The Home screen has a **Try a vulnerable app** button. Pressing it needs no URL, no upload and no repository of your own:
+
+1. The server runs ShipSafe's own `scripts/make_demo.py` in a temporary folder. The script only writes text files.
+2. The generated files are read as data with the same limits as any other scan.
+3. The four scanners run over that tree and the result is stored like any other scan.
+4. The temporary folder is deleted before the request answers — on success, on a read failure, and on a generator failure.
+
+The report opens with a note that the findings are **planted flaws**, every finding row is marked **Planted flaw**, and the lists are titled "Planted flaws to look at first" and "All other planted flaws", so a reader never mistakes the demo for a problem in their own code.
+
+What never happens:
+
+- the demo app is never executed and its packages are never installed;
+- the only command run is ShipSafe's own generator, passed as an argument list with **no shell**, with a fixed environment and a timeout;
+- nothing from the generated app reaches the command line or the error message.
+
+Because the app is deleted when the scan ends, a demo scan cannot be rescanned; the Report screen says so and points back to the button.
+
+`POST /api/scans/demo` is the endpoint behind the button. It requires a session and returns the stored scan report.
+
 ## Demo app
 
-Generate the deliberately flawed application without installing or executing anything:
+Generate the deliberately flawed application by hand, without installing or executing anything:
 
 ```bash
 python3 scripts/make_demo.py
@@ -724,6 +747,7 @@ All routes except health and login require the session cookie.
 | `GET` | `/api/session` | Report session state |
 | `GET` | `/api/protected/ping` | Authenticated probe |
 | `POST` | `/api/scans` | Scan a GitHub URL or ZIP and wait for the result |
+| `POST` | `/api/scans/demo` | Generate ShipSafe's demo app, scan it, delete it, return the report |
 | `POST` | `/api/scans/progress` | Start a background scan |
 | `GET` | `/api/scans/progress/{job_id}` | Read scanner progress |
 | `GET` | `/api/scans/{scan_id}` | Read one scan report |
@@ -864,6 +888,7 @@ The fresh-clone run exposed one documentation/demo mismatch: the generator print
 - Sessions and rate-limiter state are in memory. A restart logs users out, and the application is intended to run as one process.
 - The login limiter uses the socket peer address. Clients behind one shared Load Balancer address can share a bucket.
 - The scan concurrency cap is two and is not yet environment-configurable.
+- A demo scan cannot be rescanned, and **Generate fix** is refused for its findings: the generated app is deleted before the scan is stored.
 - The 60-second scan deadline bounds the network scanners. Semgrep retains a 45-second limit and cloning retains a 60-second limit, so a worst-case complete scan can exceed two minutes.
 - Uploaded ZIP scans cannot be rescanned because their source is deleted after the scan.
 - Risky-code analysis is limited to ShipSafe's 15 rules and supported Python, JavaScript, and TypeScript extensions. It is not cross-file dataflow analysis.

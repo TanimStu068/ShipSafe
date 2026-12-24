@@ -7,6 +7,12 @@ type HomeProps = {
   busy: boolean;
   onScan: (input: { url?: string; file?: File }) => void;
   onOpenHistory: () => void;
+  /** Start a scan of ShipSafe's own generated demo app. */
+  onTryDemo: () => void;
+  /** True while the demo scan request is in flight. */
+  demoBusy: boolean;
+  /** Why the demo scan could not be started, in ShipSafe's own words. */
+  demoProblem: string | null;
 };
 
 /**
@@ -15,7 +21,14 @@ type HomeProps = {
  * The client only checks that something was entered and that the file is not
  * obviously too big. The server does the real intake checks.
  */
-export function HomeScreen({ busy, onScan, onOpenHistory }: HomeProps) {
+export function HomeScreen({
+  busy,
+  onScan,
+  onOpenHistory,
+  onTryDemo,
+  demoBusy,
+  demoProblem,
+}: HomeProps) {
   const [url, setUrl] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -119,6 +132,25 @@ export function HomeScreen({ busy, onScan, onOpenHistory }: HomeProps) {
             </Button>
           </div>
         </form>
+      </Panel>
+
+      <Panel className="flex flex-col gap-3">
+        <Heading level={2}>See it on a flawed app</Heading>
+        <p className="text-[#9FB0CC]">
+          ShipSafe writes its own small app with flaws planted on purpose, scans
+          it, and deletes it. Nothing in it is run and none of its packages is
+          installed. The findings are planted flaws, not problems in your code.
+        </p>
+        <div className="flex flex-wrap gap-3">
+          <Button onClick={onTryDemo} disabled={busy || demoBusy}>
+            {demoBusy ? "Building the demo…" : "Try a vulnerable app"}
+          </Button>
+        </div>
+        {demoProblem && (
+          <p role="alert" className="text-[#F0616D]">
+            {demoProblem}
+          </p>
+        )}
       </Panel>
 
       <Panel className="flex flex-col gap-2">

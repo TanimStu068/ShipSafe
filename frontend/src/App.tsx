@@ -6,6 +6,7 @@ import {
   isLoggedOut,
   login,
   logout,
+  scanDemo,
   type Health,
 } from "./api";
 import { LoginScreen } from "./components/LoginScreen";
@@ -66,6 +67,8 @@ export default function App() {
   const [scanInput, setScanInput] = useState<{ url?: string; file?: File } | null>(null);
   const [rescanOf, setRescanOf] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [demoBusy, setDemoBusy] = useState(false);
+  const [demoProblem, setDemoProblem] = useState<string | null>(null);
 
   const navigate = useCallback((next: Route) => {
     const path = routePath(next);
@@ -166,6 +169,29 @@ export default function App() {
     [navigate],
   );
 
+  // The demo app is generated and scanned on the server, so this only sends
+  // one request and opens the report it returns.
+  const tryDemo = useCallback(async () => {
+    setDemoProblem(null);
+    setDemoBusy(true);
+    try {
+      const report = await scanDemo();
+      navigate({ name: "report", scanId: report.id });
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        await refresh();
+        return;
+      }
+      setDemoProblem(
+        error instanceof ApiError
+          ? error.message
+          : "The demo app could not be scanned.",
+      );
+    } finally {
+      setDemoBusy(false);
+    }
+  }, [navigate, refresh]);
+
   const openCompare = useCallback(
     (scanId: string, oldId: string) => navigate({ name: "compare", scanId, oldId }),
     [navigate],
@@ -210,6 +236,9 @@ export default function App() {
           busy={busy}
           onScan={startScan}
           onOpenHistory={() => navigate({ name: "history" })}
+          onTryDemo={() => void tryDemo()}
+          demoBusy={demoBusy}
+          demoProblem={demoProblem}
         />
       )}
 
