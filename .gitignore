@@ -5,6 +5,13 @@
 
 # Dependencies
 node_modules/
+.venv/
+venv/
+
+# Python caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
 
 # Build output
 dist/

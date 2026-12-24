@@ -1,0 +1,39 @@
+@import "tailwindcss";
+
+/* Blueprint section 6 colours. */
+:root {
+  --navy: #0b1220;
+  --panel: #131d31;
+  --text: #eaf0fa;
+  --accent: #4f9cf9;
+  --red: #f0616d;
+  --amber: #f2b84b;
+  --green: #46c08a;
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+}
+
+body {
+  margin: 0;
+  background-color: var(--navy);
+  color: var(--text);
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
+  font-size: 18px;
+  line-height: 1.5;
+}
+
+.panel {
+  background-color: var(--panel);
+  border: 1px solid #22304d;
+  border-radius: 14px;
+}
+
+:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}

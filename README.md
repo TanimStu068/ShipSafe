@@ -2,12 +2,42 @@
 
 **AI writes the code. ShipSafe checks it before you ship it.**
 
-> Status: setup only. No scanner, backend or frontend code exists yet. See [docs/ShipSafe-Blueprint.md](docs/ShipSafe-Blueprint.md) for the plan.
+> Status: skeleton. The backend, password login and React frontend run together
+> on port 8080. No scanners exist yet. See
+> [docs/ShipSafe-Blueprint.md](docs/ShipSafe-Blueprint.md) for the plan.
 
-## What it will do
-1. **Find:** paste a GitHub URL or upload a ZIP.
-2. **Explain:** one verdict, then each problem in plain words with a fix.
-3. **Prove:** scan again and see what was fixed, what remains and what is new.
+## What exists now
+- FastAPI backend with `GET /api/health`, `POST /api/login`, `POST /api/logout`,
+  `GET /api/session` and `GET /api/protected/ping`.
+- Password login through `APP_PASSWORD`, with an HttpOnly session cookie and a
+  per-address limit on failed attempts.
+- React + TypeScript + Vite + Tailwind frontend, built and served by the same
+  process on `0.0.0.0:8080`.
+
+## Run it
+```bash
+# 1. Backend dependencies (pinned in backend/requirements.txt)
+python3 -m venv .venv
+.venv/bin/python -m pip install -r backend/requirements.txt
+
+# 2. Frontend build (pinned in frontend/package.json and package-lock.json)
+cd frontend && npm ci && npm run build && cd ..
+
+# 3. Start the server
+cd backend
+APP_PASSWORD='choose-a-long-password' ../.venv/bin/python -m app.main
+```
+
+Open `http://<host>:8080/` and log in with `APP_PASSWORD`.
+`GET /api/health` needs no login, so a Load Balancer probe can use it.
+
+Copy `.env.example` to `.env` for local settings. `.env` is ignored by git.
+
+## Tests
+```bash
+cd backend && ../.venv/bin/python -m pytest
+```
+The static-serving tests need `frontend/dist`, so build the frontend first.
 
 ## Verdicts
 | Verdict | Meaning |
@@ -19,11 +49,8 @@
 
 ShipSafe never says "safe" or "secure". A clean scan only covers what ShipSafe checks.
 
-## Stack (planned)
-React, TypeScript, Vite, Tailwind, Python, FastAPI, Semgrep, SQLite.
-
-## Getting started
-Nothing to run yet. The run steps are added with the first working skeleton.
+## Stack
+React, TypeScript, Vite, Tailwind, Python, FastAPI, SQLite, Semgrep (planned).
 
 ## Safety
 - ShipSafe reads code. It never runs it and never installs its packages.
