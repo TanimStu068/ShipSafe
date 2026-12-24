@@ -21,8 +21,9 @@ build/
 # Local database
 *.db
 
-# Report written by `shipsafe scan --output`
+# Reports written by `shipsafe scan --output` and `--html`
 shipsafe-report.json
+shipsafe-report.html
 
 # Generated demo app (fake secrets must never be committed)
 demo-app/

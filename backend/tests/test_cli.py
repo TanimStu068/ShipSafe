@@ -29,6 +29,7 @@ from app.cli import (
     main,
     refused_report,
     scan_folder,
+    summary_lines,
 )
 from app.models import Finding, ScannerName, ScannerState, Severity, Verdict
 from app.registries import NpmRegistry, OsvClient, PyPiRegistry, TimedCache
@@ -347,6 +348,88 @@ def test_an_unknown_command_is_a_usage_error() -> None:
     with pytest.raises(SystemExit) as raised:
         main(["frobnicate"])
     assert raised.value.code == EXIT_USAGE
+
+
+# --- No arguments: scan the current folder ----------------------------------
+
+
+def test_no_arguments_scans_the_current_folder(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (tmp_path / "config.py").write_text(f'AWS_KEY = "{FAKE_KEY}"\n')
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("app.cli.run_scanners", _offline_scanners)
+    code = main([])
+    captured = capsys.readouterr()
+    assert code == EXIT_HIGH_FINDINGS
+    assert "ShipSafe: Do not ship" in captured.out
+    assert "Next step:" in captured.out
+    assert "aws-access-key-id" in captured.out
+    assert FAKE_KEY not in captured.out
+
+
+def test_no_arguments_reports_what_was_not_checked(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (tmp_path / "main.py").write_text(CLEAN_PYTHON)
+    monkeypatch.chdir(tmp_path)
+
+    def failed_risky_code(tree, npm=None, pypi=None, osv=None):
+        result = _offline_scanners(tree, npm=npm, pypi=pypi, osv=osv)
+        result.scanner_states[ScannerName.RISKY_CODE.value] = ScannerState.FAILED
+        return result
+
+    monkeypatch.setattr("app.cli.run_scanners", failed_risky_code)
+    code = main([])
+    captured = capsys.readouterr()
+    assert code == EXIT_INCOMPLETE
+    assert "Not checked: risky_code failed" in captured.out
+    assert "An incomplete scan is not a clean result." in captured.out
+
+
+def test_no_arguments_writes_the_html_report(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "config.py").write_text(f'AWS_KEY = "{FAKE_KEY}"\n')
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("app.cli.run_scanners", _offline_scanners)
+    main(["--html", "report.html"])
+    capsys.readouterr()
+    written = (tmp_path / "report.html").read_text()
+    assert written.startswith("<!DOCTYPE html>")
+    assert FAKE_KEY not in written
+
+
+def test_scan_writes_the_html_report(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "config.py").write_text(f'AWS_KEY = "{FAKE_KEY}"\n')
+    monkeypatch.setattr("app.cli.run_scanners", _offline_scanners)
+    destination = tmp_path / "out" / "report.html"
+    code = main(["scan", str(tmp_path), "--html", str(destination)])
+    capsys.readouterr()
+    assert code == EXIT_HIGH_FINDINGS
+    assert destination.read_text().startswith("<!DOCTYPE html>")
+    assert FAKE_KEY not in destination.read_text()
+
+
+def test_the_summary_has_no_colour_when_colour_is_off() -> None:
+    report = build_report(
+        source="folder:x",
+        findings=[finding()],
+        scanner_states=ALL_OK,
+        skipped_files=0,
+        notes=[],
+        verdict=Verdict.DO_NOT_SHIP,
+        exit_code=EXIT_HIGH_FINDINGS,
+    )
+    lines = summary_lines(report, EXIT_HIGH_FINDINGS, False)
+    assert not any("\033[" in line for line in lines)
+    assert summary_lines(report, EXIT_HIGH_FINDINGS, True)[0].startswith("\033[")
 
 
 def test_the_help_text_states_the_exit_codes(capsys: pytest.CaptureFixture[str]) -> None:

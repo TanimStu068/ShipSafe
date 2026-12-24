@@ -331,6 +331,7 @@ ShipSafe/
 │   ├── package.json                 Exact frontend dependency versions
 │   └── playwright.config.ts         Phone and desktop projects
 ├── scripts/make_demo.py             Generates the deliberately flawed demo
+├── scripts/setup.sh                 One-command setup for a fresh clone
 ├── docs/                            Blueprint, reports, demo script, diagrams
 ├── pyproject.toml                   CLI package and entry point
 └── AGENTS.md                        Repository working rules
@@ -352,7 +353,15 @@ git clone git@github.com:TanimStu068/ShipSafe.git
 cd ShipSafe
 ```
 
-### 2. Install the backend
+### 2. Set everything up with one command
+
+```bash
+./scripts/setup.sh
+```
+
+The script creates `.venv`, installs the pinned backend requirements, installs Semgrep and restores the two versions FastAPI needs, installs the `shipsafe` command, builds the frontend, and checks that the command runs. It reads only this repository's own dependency files. Set `SHIPSAFE_VENV` to put the virtual environment somewhere else.
+
+The steps it performs, if you prefer to run them by hand:
 
 ```bash
 python3 -m venv .venv
@@ -485,6 +494,40 @@ python3 -m venv .venv
 ```
 
 The report is one JSON document on stdout. Operational messages go to stderr, so stdout remains parseable.
+
+### `shipsafe` with no arguments
+
+Typing `shipsafe` on its own scans the folder you are standing in and prints a short summary: the verdict, the four severity counts, anything that was not checked, the first few findings, and the next step.
+
+```text
+$ shipsafe
+ShipSafe: Do not ship
+  0 critical  1 high  0 medium  0 low
+  high  aws-access-key-id  config.py:1
+Next step: fix the critical and high findings below, then run shipsafe again.
+  Full report: shipsafe scan . --output shipsafe-report.json
+  HTML report: shipsafe scan . --html shipsafe-report.html
+```
+
+The verdict line and the next step are coloured red for **Do not ship**, amber for **Review before shipping**, green for **No known issues found**, and grey for **Scan incomplete**. The words carry the meaning, so colour is never the only signal. Colour is used only on a terminal and is switched off when `NO_COLOR` is set.
+
+The no-argument run accepts `--output PATH`, `--html PATH` and the `--history` options, and returns the same exit codes as `shipsafe scan`.
+
+### HTML report
+
+`--html PATH` writes one self-contained HTML file. It has its own stylesheet, no script and no external asset, so it opens from disk with no network.
+
+The report states:
+
+- the date it was made and the source that was scanned;
+- the verdict and the severity counts;
+- **Checks run** — the scanners that finished;
+- **Checks skipped** — a scanner that did not finish or was not run, and how many files were not read;
+- **Limitations** — what these four scanners do not cover;
+- every finding with its severity, rule, file and line, and the masked source line;
+- the git-history section, when the scan ran with `--history`.
+
+Every value that came from a scan — a path, a rule name, a note, a masked snippet — is escaped before it is written, so scanned text is shown as text and can never become markup. The same report-wide masking pass runs before any output, so a value one scanner quoted into another scanner's snippet is redacted too.
 
 | Exit code | Meaning |
 |---:|---|
@@ -901,7 +944,7 @@ The fresh-clone run exposed one documentation/demo mismatch: the generator print
 - An offered patch expires after 30 minutes and is held in memory only, so a restart loses it.
 - The example GitHub Action has not run on GitHub-hosted runners.
 - The last recorded self-scan could not query npm because the registry was unreachable. It still reported real advisories for pinned `pytest==8.3.4` and browser-test dependency `fflate==0.8.2`; neither was remediated.
-- The CLI reports JSON only. It has no SARIF output or configuration file.
+- The CLI writes JSON and one self-contained HTML report. It has no SARIF output or configuration file.
 - The deep history scan is a CLI feature. The web application scans current files only, because a cloned repository is shallow and deleted after the scan.
 - The history scan examines the commits reachable from `HEAD`. Secrets on other branches, in tags, in reflogs, in stash entries, or in dangling objects are not examined.
 - The history scan re-reads each commit's whole tree, so it is slower than an ordinary scan and is bounded by the three limits above rather than by a full-history guarantee.

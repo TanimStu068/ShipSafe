@@ -1,4 +1,4 @@
-"""The ``shipsafe scan <folder>`` and ``shipsafe guard`` commands.
+"""The ``shipsafe``, ``shipsafe scan <folder>`` and ``shipsafe guard`` commands.
 
 This runs the same four scanners over a folder on this machine that the server
 runs over a clone or an upload, so a finding has the same rule, severity and
@@ -6,10 +6,13 @@ fingerprint in both places. Nothing in the folder is executed and none of its
 packages are installed; the folder's own configuration and rule files are
 never used.
 
-The report is printed to stdout as JSON, so it can be piped into ``jq`` or read
-by a CI job. Anything ShipSafe has to say about the run itself - a scanner that
-could not start, a refused folder - goes to stderr, so stdout stays a single
-JSON document.
+``shipsafe`` with no arguments scans the folder you are standing in and prints
+a short summary with the next step. ``shipsafe scan <folder>`` prints the full
+report as JSON, so it can be piped into ``jq`` or read by a CI job. Both accept
+``--html PATH``, which writes one self-contained HTML report.
+
+Anything ShipSafe has to say about the run itself - a scanner that could not
+start, a refused folder - goes to stderr, so stdout stays a single document.
 
 Exit codes:
 
@@ -31,6 +34,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -55,6 +59,8 @@ from .models import (
     Verdict,
 )
 from .registries import NpmRegistry, OsvClient, PyPiRegistry
+from .report_html import render_html_report
+from .sanitize import redact_report, secret_values
 from .scan import run_scanners
 from .verdict import compute_verdict, has_blocking_finding, is_incomplete
 
@@ -169,6 +175,11 @@ def scan_folder(
     except IntakeError as error:
         return refused_report(folder, error.message), EXIT_INCOMPLETE
 
+    # Every secret value in the tree, kept only for the length of this call.
+    # The report is redacted with it before it is returned, so a value that one
+    # scanner quoted into another scanner's snippet can never be printed.
+    secrets = secret_values((item.path, item.text) for item in tree.files)
+
     result = run_scanners(tree, npm=npm, pypi=pypi, osv=osv)
     verdict = compute_verdict(
         result.findings, result.scanner_states, result.skipped_files
@@ -186,7 +197,7 @@ def scan_folder(
         exit_code=code,
     )
     if not history:
-        return report, code
+        return redact_report(report, secrets), code
 
     try:
         history_scan = scan_history(
@@ -211,7 +222,7 @@ def scan_folder(
         if code != EXIT_HIGH_FINDINGS:
             code = EXIT_INCOMPLETE
         report["exit_code"] = code
-        return report, code
+        return redact_report(report, secrets), code
 
     report["history"] = history_scan.as_dict()
     history_findings = report["history"]["findings"]
@@ -228,7 +239,7 @@ def scan_folder(
         if code == EXIT_INCOMPLETE
         else report["verdict"]
     )
-    return report, code
+    return redact_report(report, secrets), code
 
 
 def _emit(report: dict[str, Any], output: str | None) -> None:
@@ -244,6 +255,94 @@ def _emit(report: dict[str, Any], output: str | None) -> None:
         # The report is already on stdout, so a failed write is not fatal. It is
         # still reported, because a caller reading the file would find nothing.
         sys.stderr.write(f"shipsafe: could not write {output}: {error.strerror}\n")
+
+
+def _write_html(report: dict[str, Any], destination: str) -> None:
+    """Write one self-contained HTML report, and say so if it cannot be written."""
+    path = Path(destination)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(render_html_report(report), encoding="utf-8")
+    except OSError as error:
+        sys.stderr.write(f"shipsafe: could not write {destination}: {error.strerror}\n")
+        return
+    sys.stderr.write(f"shipsafe: wrote the HTML report to {destination}\n")
+
+
+def _colour(text: str, code: str, enabled: bool) -> str:
+    return f"\033[{code}m{text}\033[0m" if enabled else text
+
+
+def summary_lines(report: dict[str, Any], code: int, colour: bool) -> list[str]:
+    """The short summary and next step printed by ``shipsafe`` with no arguments."""
+    verdict = str(report.get("verdict", "Scan incomplete"))
+    counts = report.get("counts") or {}
+    skipped = checks_skipped_for_summary(report)
+
+    if code == EXIT_HIGH_FINDINGS:
+        tone = "1;31"
+        next_step = (
+            "Next step: fix the critical and high findings below, then run "
+            "shipsafe again."
+        )
+    elif code == EXIT_INCOMPLETE:
+        tone = "1;37"
+        next_step = (
+            "Next step: make the checks that did not finish run, then run "
+            "shipsafe again. An incomplete scan is not a clean result."
+        )
+    elif verdict == "Review before shipping":
+        tone = "1;33"
+        next_step = (
+            "Next step: read the medium and low findings and decide on each one "
+            "before shipping."
+        )
+    else:
+        tone = "1;32"
+        next_step = (
+            "Next step: nothing from these checks blocks shipping. Keep the "
+            "report with the release."
+        )
+
+    lines = [
+        _colour(f"ShipSafe: {verdict}", tone, colour),
+        f"  {int(counts.get('critical', 0))} critical  "
+        f"{int(counts.get('high', 0))} high  "
+        f"{int(counts.get('medium', 0))} medium  "
+        f"{int(counts.get('low', 0))} low",
+    ]
+    if skipped:
+        lines.append(f"  Not checked: {'; '.join(skipped)}")
+    for item in report.get("findings", [])[:3]:
+        lines.append(
+            f"  {item['severity']}  {item['rule']}  {item['file']}:{item['line']}"
+        )
+    if len(report.get("findings", [])) > 3:
+        lines.append(f"  ... and {len(report['findings']) - 3} more")
+    lines.append(_colour(next_step, tone, colour))
+    lines.append("  Full report: shipsafe scan . --output shipsafe-report.json")
+    lines.append("  HTML report: shipsafe scan . --html shipsafe-report.html")
+    return lines
+
+
+def checks_skipped_for_summary(report: dict[str, Any]) -> list[str]:
+    """One short line per check that did not finish, for the summary."""
+    skipped: list[str] = []
+    for name, state in (report.get("scanner_states") or {}).items():
+        plain = str(getattr(state, "value", state))
+        if plain != "ok":
+            skipped.append(f"{name} {plain}")
+    files = report.get("skipped_files") or 0
+    if isinstance(files, int) and files > 0:
+        skipped.append(f"{files} file(s) not read")
+    return skipped
+
+
+def _colour_enabled() -> bool:
+    """Colour only on a terminal, and never when ``NO_COLOR`` is set."""
+    if os.environ.get("NO_COLOR") is not None:
+        return False
+    return sys.stdout.isatty()
 
 
 class _Parser(argparse.ArgumentParser):
@@ -276,7 +375,47 @@ def _build_parser() -> argparse.ArgumentParser:
             "code; it never runs it and never installs its packages."
         ),
     )
-    commands = parser.add_subparsers(dest="command", required=True, metavar="command")
+    commands = parser.add_subparsers(dest="command", required=False, metavar="command")
+
+    # Options for the no-argument run, which scans the current folder.
+    parser.add_argument(
+        "--output",
+        metavar="PATH",
+        default=None,
+        help="with no command: also write the JSON report to this file",
+    )
+    parser.add_argument(
+        "--html",
+        metavar="PATH",
+        default=None,
+        help="write one self-contained HTML report to this file",
+    )
+    parser.add_argument(
+        "--history",
+        action="store_true",
+        help="also scan git history for secrets deleted from the current files",
+    )
+    parser.add_argument(
+        "--history-max-commits",
+        type=int,
+        default=DEFAULT_MAX_COMMITS,
+        metavar="N",
+        help=f"how many commits to examine (default {DEFAULT_MAX_COMMITS})",
+    )
+    parser.add_argument(
+        "--history-max-bytes",
+        type=int,
+        default=DEFAULT_MAX_BYTES,
+        metavar="BYTES",
+        help=f"stop after reading this many bytes (default {DEFAULT_MAX_BYTES})",
+    )
+    parser.add_argument(
+        "--history-max-seconds",
+        type=float,
+        default=DEFAULT_MAX_SECONDS,
+        metavar="SECONDS",
+        help=f"stop after this much time (default {DEFAULT_MAX_SECONDS:g})",
+    )
 
     scan = commands.add_parser(
         "scan",
@@ -291,6 +430,12 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="PATH",
         default=None,
         help="also write the JSON report to this file",
+    )
+    scan.add_argument(
+        "--html",
+        metavar="PATH",
+        default=None,
+        help="also write one self-contained HTML report to this file",
     )
     scan.add_argument(
         "--history",
@@ -432,6 +577,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     parser = _build_parser()
     arguments = parser.parse_args(argv)
+    if arguments.command is None:
+        return _scan_here(arguments)
     if arguments.command == "add":
         return _add(arguments)
     if arguments.command == "guard":
@@ -439,14 +586,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     if arguments.command != "scan":  # pragma: no cover - argparse requires a command
         parser.error("the only commands are scan, guard and add")
 
-    report, code = scan_folder(
-        arguments.folder,
-        history=arguments.history,
-        history_max_commits=arguments.history_max_commits,
-        history_max_bytes=arguments.history_max_bytes,
-        history_max_seconds=arguments.history_max_seconds,
-    )
+    report, code = _scan(arguments.folder, arguments)
     _emit(report, arguments.output)
+    if arguments.html:
+        _write_html(report, arguments.html)
 
     if code == EXIT_HIGH_FINDINGS:
         sys.stderr.write(
@@ -457,6 +600,40 @@ def main(argv: Sequence[str] | None = None) -> int:
             "shipsafe: the scan is incomplete, so this result does not cover everything.\n"
         )
     return code
+
+
+def _scan(folder: str, arguments: argparse.Namespace) -> tuple[dict[str, Any], int]:
+    return scan_folder(
+        folder,
+        history=arguments.history,
+        history_max_commits=arguments.history_max_commits,
+        history_max_bytes=arguments.history_max_bytes,
+        history_max_seconds=arguments.history_max_seconds,
+    )
+
+
+
+def _scan_here(arguments: argparse.Namespace) -> int:
+    """``shipsafe`` with no command: scan the current folder and summarise it."""
+    report, code = _scan(".", arguments)
+    if arguments.output:
+        _emit_to_file(report, arguments.output)
+    if arguments.html:
+        _write_html(report, arguments.html)
+    for line in summary_lines(report, code, _colour_enabled()):
+        sys.stdout.write(line + "\n")
+    return code
+
+
+def _emit_to_file(report: dict[str, Any], output: str) -> None:
+    destination = Path(output)
+    try:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(
+            json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+    except OSError as error:
+        sys.stderr.write(f"shipsafe: could not write {output}: {error.strerror}\n")
 
 
 ADD_HELP = """\
