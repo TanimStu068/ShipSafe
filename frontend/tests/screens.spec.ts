@@ -149,6 +149,9 @@ test.describe("ShipSafe screens", () => {
     await expect(page.getByRole("heading", { name: "The line" })).toBeVisible();
     await expect(page.getByRole("heading", { name: "Why it matters" })).toBeVisible();
     await expect(page.getByRole("heading", { name: "How to fix it" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Generate fix" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Generate fix" })).toBeVisible();
+    // The prompt stays, so a reader who does not want a patch still has one.
     await expect(page.getByRole("heading", { name: "Fix with Puku" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Copy prompt" })).toBeVisible();
 
@@ -185,6 +188,89 @@ test.describe("ShipSafe screens", () => {
     // No AI_BASE_URL is set for the test run, so the built-in text is used.
     await expect(page.getByText(/ShipSafe's own built-in text/)).toBeVisible();
     await expect(page.getByText(/does not decide the verdict/)).toBeVisible();
+  });
+
+  test("Generate fix shows the patch and the review label when the rescan passes", async ({
+    page,
+  }) => {
+    // The answer is replaced, so the check does not depend on a model being
+    // configured for the run.
+    const diff = [
+      "--- a/app/report.py",
+      "+++ b/app/report.py",
+      "@@ -5 +5 @@",
+      '-    return subprocess.check_output("tar " + filename, shell=True)',
+      '+    return subprocess.check_output(["tar", filename])',
+      "",
+    ].join("\n");
+    await page.route("**/api/findings/*/fix", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          status: "passed_rescan",
+          source: "rule",
+          label: "Passed rescan - review and test before using",
+          file: "app/report.py",
+          notes: ["Upgraded to a version the advisory service reports no advisory for."],
+          fix_id: "abc123",
+          diff,
+          patch_url: "/api/fixes/abc123/patch",
+        }),
+      }),
+    );
+
+    await scanAndOpenReport(page, riskyZip());
+    await page.getByRole("button", { name: /Open finding/ }).first().click();
+    await page.getByRole("button", { name: "Generate fix" }).click();
+
+    await expect(
+      page.getByText("Passed rescan - review and test before using"),
+    ).toBeVisible();
+    await expect(page.getByText(/not by a model/)).toBeVisible();
+    await expect(page.locator("pre code", { hasText: "check_output([\"tar\"" })).toBeVisible();
+    const download = page.getByRole("link", { name: "Download patch" });
+    await expect(download).toBeVisible();
+    await expect(download).toHaveAttribute("href", "/api/fixes/abc123/patch");
+    // The wording is fixed: a passing rescan is never called safe.
+    const body = (await page.locator("body").innerText()).toLowerCase();
+    expect(body).not.toContain("is safe");
+    expect(body).not.toContain("is secure");
+    // The fallback prompt is still there.
+    await expect(page.getByRole("heading", { name: "Fix with Puku" })).toBeVisible();
+    expect(await hasHorizontalOverflow(page)).toBe(false);
+  });
+
+  test("Generate fix says why when no patch is offered", async ({ page }) => {
+    await page.route("**/api/findings/*/fix", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          status: "rejected",
+          source: "ai",
+          label: "",
+          reason: "The change introduced a new finding, so no patch was offered.",
+          file: "app/report.py",
+          notes: ["python-eval-exec in app/report.py line 5"],
+        }),
+      }),
+    );
+
+    await scanAndOpenReport(page, riskyZip());
+    await page.getByRole("button", { name: /Open finding/ }).first().click();
+    await page.getByRole("button", { name: "Generate fix" }).click();
+
+    await expect(page.getByText("No patch was offered.", { exact: true })).toBeVisible();
+    await expect(
+      page.getByText("The change introduced a new finding, so no patch was offered.", {
+        exact: true,
+      }),
+    ).toBeVisible();
+    await expect(page.getByText("python-eval-exec in app/report.py line 5")).toBeVisible();
+    // No download is offered when nothing passed.
+    await expect(page.getByRole("link", { name: "Download patch" })).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Fix with Puku" })).toBeVisible();
   });
 
   test("Copy prompt puts the prompt on the clipboard", async ({ page, context, browserName }) => {

@@ -1660,3 +1660,150 @@ blueprint, log here, commit and push.
   at a private registry; ShipSafe checks the public registry only.
 - The trial used a throwaway npm project and a throwaway virtual environment
   under `/tmp`. Nothing was installed into this repository or its dependencies.
+
+---
+
+## Task 13 - Generate fix
+
+**Model:** Claude Opus 4.8
+
+**What was asked**
+Add "Generate fix" for a finding. Dependency upgrades use rules; code findings use
+the configured AI API. Apply the change only to a temporary copy, check the
+syntax, rescan, and offer the diff as a downloadable patch only if the finding is
+gone and no new finding appears. Never run the scanned code. Never edit the
+original automatically. Mask secrets before calling AI. Label it "Passed rescan -
+review and test before using", not "safe". Keep the Fix with Puku button as a
+fallback. Then add tests, run all old and new tests, try the feature for real,
+update the README and the blueprint, log honestly here, commit and push.
+
+**What was built**
+- `backend/app/fixes.py` - the whole feature, with no dependency on the web
+  server. It reads the file from a re-read source tree, copies it, applies the
+  change to the copy, parses the copy, rescans both the unchanged tree and the
+  copy, and either stores the diff or returns ShipSafe's own reason.
+- `backend/app/main.py` - `POST /api/findings/{id}/fix` and
+  `GET /api/fixes/{fix_id}/patch`, both behind the session, the finding read from
+  SQLite by id and the code re-read from the scan's own stored source. Nothing
+  but the id is accepted from the client. A separate per-address limiter bounds
+  the model budget.
+- `frontend/src/api.ts` and `frontend/src/pages/FindingScreen.tsx` - the
+  **Generate fix** panel above **Fix with Puku**, showing the label, the source
+  of the change, the diff and a **Download patch** link, or the reason no patch
+  was offered.
+- `backend/tests/test_fixes.py` - 40 tests, and two Playwright journeys.
+- `scripts/fix_trial.py` - the real trial, kept in the repository.
+
+**How the rules were kept**
+- **Dependency upgrades use rules.** The manifest line is rewritten to the first
+  published version that OSV reports no advisory for. A package finding no rule
+  can decide - missing, similar name, install script, very new - is refused.
+- **Code findings use the configured model.** With no `AI_BASE_URL`,
+  `AI_API_KEY` and `AI_MODEL`, the request is refused and the reader is pointed
+  at Fix with Puku.
+- **The change is applied to a copy only.** The original `SourceTree` is never
+  written; a test asserts the text is unchanged afterwards.
+- **Nothing is executed.** Python is parsed with `ast.parse`. JavaScript is
+  parsed by `node --check` on ShipSafe's own temporary copy. Two tests plant a
+  file that would write a marker if it were run, and assert the marker is absent.
+- **Secrets are masked before the model is called.** A line that itself holds a
+  secret is refused before any request; the surrounding context is masked; an
+  answer that repeats a masked value is refused; a patch whose own diff would
+  carry a secret value is refused.
+- **The rescan decides.** Both scans must finish completely, the finding must be
+  gone from the copy, and no new finding may appear.
+- **The wording is fixed.** `PASSED_LABEL` is "Passed rescan - review and test
+  before using", and a test asserts the answer contains neither "safe" nor
+  "secure".
+
+**What worked**
+- The real trial ran against real npm, real OSV, real Semgrep and a local
+  OpenAI-compatible HTTP endpoint, on a throwaway project under `/tmp/fixtrial`.
+- The rule path upgraded `lodash 4.17.20`, which carries four published
+  advisories, to `4.18.1` - the first published version OSV reports no advisory
+  for - and the diff was offered.
+- The AI path produced
+  `-    return subprocess.check_output("tar " + filename, shell=True)` /
+  `+    return subprocess.check_output(["tar", filename])`, the patch was stored,
+  and the request carried an `Authorization` header and the marked line.
+- With no model configured, the code fix was refused with ShipSafe's own wording.
+- The original `app/report.py` and `package.json` were byte-for-byte unchanged
+  after both fixes.
+
+**Errors**
+1. The first rule path chose only the version that fixed the advisory the
+   finding named (`4.17.21`). The rescan then still reported advisories for that
+   version, so the patch was correctly refused - a real defect in the rule, not
+   in the check.
+2. Three tests failed on wording rather than behaviour: a banned answer and a
+   no-op answer were both reported through the generic "did not answer usably"
+   message, and the "finding is not there" test failed earlier at the syntax
+   check because its fixture did not parse.
+3. The first fingerprint match compared only the stored fingerprint. A rewrite of
+   the matched line produces a new fingerprint for the same problem, so a
+   finding that was still reported could have been read as gone.
+
+**Fixes**
+1. The upgrade now walks forward: each version that is still affected is replaced
+   by a version one of the remaining advisories publishes as its fix, bounded at
+   five attempts, with every candidate checked to be published first. The note
+   names both the advisory's version and the version finally chosen.
+2. The banned-claim check was split out of the JSON parsing so it reports its own
+   reason, and the two fixtures were corrected.
+3. A rescanned finding is matched by fingerprint **or** by scanner, rule, file
+   and the replaced line span, so a finding that merely moved is never read as
+   fixed.
+
+**Retries**
+- `backend/tests/test_fixes.py`: 4 runs. 3 failed (wording), then 1 failed
+  (fixture), then 38 passed, then 40 passed after the advisory walk was added.
+- The full backend suite: 2 runs. 648 passed after the feature, 650 after the
+  advisory walk and the two new tests. The second run's own process exit was 0.
+- Semgrep rule self-test: 1 run, 15/15.
+- The real trial: 2 runs. The first refused every advisory fix for the reason in
+  error 1; the second produced the upgrade above.
+- Frontend production build: 2 runs, both successful.
+- Playwright suite: 3 runs against a backend started for the trial.
+  - Run 1 (port 8080) failed 80 of 80. Port 8080 was already held by a stale
+    server from earlier work in this environment, so every journey talked to the
+    wrong process. This was an environment fault, not a product failure.
+  - Run 2 (port 8099, fresh database) reported 78 passed and 2 failed. Both
+    failures were the same strict-mode violation in one new journey: the
+    heading "No patch was offered." and the reason sentence both matched the
+    locator. The assertions were made exact.
+  - Run 3 (port 8099) reported 80 passed across the phone and desktop projects,
+    with process exit 0.
+
+**Tests**
+- `tests/test_fixes.py` covers: an advisory upgrade using the advisory's own
+  fixed version; a version that is not published moving to the registry's latest;
+  a package finding no rule can decide being refused; an upgrade to an
+  unpublished version being refused; an advisory with no fixed version being
+  refused; the walk past a second advisory; a version OSV never clears; no model
+  configured; the shape of the model request; a secret-bearing line refused
+  before any request; a secret elsewhere in the context masked; an answer that
+  repeats a masked value, calls the code safe, changes nothing, or is not JSON;
+  Python, JavaScript, manifest and unparseable-kind syntax checks, including two
+  that prove the file is not executed; a passing fix with the required label and
+  no "safe"; the original tree untouched; a fix that leaves the finding, adds a
+  new finding, or does not parse; a finding that is not in the code; an
+  incomplete rescan; a skipped file; a patch that would carry a secret; a missing
+  file; patch expiry; and the endpoint's authentication, 404s, ZIP refusal,
+  downloadable patch and secret handling.
+
+**Not done, or worth knowing**
+- Syntax is checked for Python and plain JavaScript only. TypeScript and JSX
+  findings are refused with a reason rather than offered a patch ShipSafe could
+  not parse.
+- A fix is produced for one finding in one file. It does not follow a fix that
+  must change a second file.
+- Only a public-GitHub scan can use Generate fix. An uploaded ZIP is deleted when
+  its scan ends, so there is nothing to re-read; the endpoint answers 409 and
+  says so.
+- The model was a local OpenAI-compatible test endpoint, not a production
+  provider.
+- The dependency walk reads the advisory's published fixed version and asks OSV
+  about each candidate. It does not resolve the dependency graph, so a new
+  transitive advisory introduced by the upgrade is not seen.
+- The trial project, the trial database and the trial server all lived under
+  `/tmp`. Nothing was written into this repository by a trial.

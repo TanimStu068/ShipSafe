@@ -17,6 +17,7 @@ ShipSafe never executes scanned code, never installs packages from a scanned pro
 - [How the verdict is decided](#how-the-verdict-is-decided)
 - [How comparison works](#how-comparison-works)
 - [How the optional explainer works](#how-the-optional-explainer-works)
+- [How Generate fix works](#how-generate-fix-works)
 - [Safety model](#safety-model)
 - [Technology](#technology)
 - [Project layout](#project-layout)
@@ -58,7 +59,7 @@ Important interpretation rules:
 2. **Follow** — watch the four scanner states update on the Progress screen.
 3. **Understand** — read the verdict, severity counts, and findings ordered worst first.
 4. **Explain** — open a finding for its masked source line, why it matters, and how to fix it.
-5. **Act** — copy the “Fix with Puku” prompt into a coding agent.
+5. **Act** — press **Generate fix** for a reviewed patch, or copy the “Fix with Puku” prompt into a coding agent.
 6. **Prove** — scan again and compare fixed, remaining, new, and not-confirmed-fixed findings.
 
 The interface includes Home, Progress, Report, Finding, Compare, and History screens. Every screen has loading, empty, and error states. The layout is exercised at 360 px and 1280 px.
@@ -183,6 +184,38 @@ The explainer:
 
 The API key is read from the environment and is sent only in the `Authorization` header. It is not logged, stored, or returned.
 
+## How Generate fix works
+
+**Generate fix** offers a candidate patch for one finding. It never edits the scanned project, and the patch is offered only when a rescan proves it.
+
+```mermaid
+flowchart TD
+  Finding["Stored finding"] --> Kind{"Dependency or code?"}
+  Kind -->|Dependency| Rule["Rule: version the advisory publishes"]
+  Kind -->|Code| Model["Configured model API, masked context"]
+  Rule --> Copy["Apply the change to a copy of the file"]
+  Model --> Copy
+  Copy --> Syntax["Parse the copy; never run it"]
+  Syntax -->|Does not parse| Refuse["No patch offered"]
+  Syntax -->|Parses| Rescan["Rescan the unchanged tree and the copy"]
+  Rescan -->|Incomplete, still found, or a new finding| Refuse
+  Rescan -->|Finding gone, nothing new| Offer["Offer the diff as a downloadable patch"]
+```
+
+What it does:
+
+- **Dependency upgrades use rules, never a model.** A published advisory names the version that fixes it. ShipSafe rewrites the manifest line to the first published version that the advisory service reports no advisory for, because one dependency can carry several advisories at once. A package finding no rule can decide — a missing package, a similar name, an install script — is refused with a reason.
+- **Code findings use the configured AI API.** The model is asked for a replacement for one line and nothing else, with the surrounding lines masked. With no `AI_BASE_URL`, `AI_API_KEY` and `AI_MODEL`, no code fix is produced.
+- **Secrets are masked before anything is sent.** A line that itself holds a secret is refused outright, because a patch that removed it would still carry the value. A patch that would put a secret into its own diff is refused too.
+- **The change is applied to a temporary copy only.** The repository is re-read from the same validated source the scan came from, one file is copied, and the copy is discarded afterwards. The original tree is never written.
+- **Syntax is checked; nothing is executed.** Python is parsed in-process. JavaScript is parsed by `node --check` on ShipSafe's own temporary copy. TypeScript, JSX and every other file kind are refused, because ShipSafe cannot parse them.
+- **The rescan decides.** The unchanged tree is scanned, the modified copy is scanned, and a patch is offered only when the finding is gone, no new finding appeared, and both scans finished completely.
+- **The wording is fixed.** A passing patch is labelled **Passed rescan - review and test before using**. It is never called “safe” or “secure”.
+
+**Fix with Puku** stays on the Finding screen as the fallback, so a reader who wants a prompt rather than a patch still has one.
+
+Only a public-GitHub scan can use Generate fix: an uploaded ZIP is deleted when its scan ends, so there is nothing to re-read.
+
 ## Safety model
 
 ```mermaid
@@ -236,6 +269,7 @@ ShipSafe/
 │   │   ├── verdict.py               Blueprint verdict rules
 │   │   ├── masking.py               Secret masking
 │   │   ├── ai.py                    Optional model explainer
+│   │   ├── fixes.py                  Generate fix: rules, model, temp copy, rescan
 │   │   ├── explanations.py          Built-in English and Bangla text
 │   │   ├── db.py                    SQLite storage and migration
 │   │   ├── progress.py              Bounded progress-job store
@@ -558,6 +592,8 @@ All routes except health and login require the session cookie.
 | `GET` | `/api/scans/{scan_id}/compare/{old_id}` | Compare two stored scans |
 | `GET` | `/api/history` | List scans and common problems |
 | `POST` | `/api/findings/{finding_id}/explain` | Explain one stored finding |
+| `POST` | `/api/findings/{finding_id}/fix` | Generate a candidate patch for one stored finding |
+| `GET` | `/api/fixes/{fix_id}/patch` | Download a patch that passed its rescan |
 | `GET` | `/api/languages` | Report languages and model configuration |
 
 Security headers include a strict Content-Security-Policy, `X-Content-Type-Options`, `X-Frame-Options`, and `Referrer-Policy`. `/api/*` responses use `Cache-Control: no-store`.
@@ -652,6 +688,8 @@ The field report records the following at the end of the security-hardening task
 
 The current documentation task adds a fresh-clone run and a corrected demo-line regression test. See the Task 10 entry in [`docs/PUKU_FIELD_REPORT.md`](docs/PUKU_FIELD_REPORT.md) for exact commands, outputs, errors, fixes, and retries.
 
+The Generate fix task adds `backend/tests/test_fixes.py` and two browser journeys. See the Task 13 entry in the same report for the recorded runs.
+
 ## Poridhi lab deployment
 
 Blueprint section 10 defines this lab flow:
@@ -690,6 +728,10 @@ The fresh-clone run exposed one documentation/demo mismatch: the generator print
 - The npm “very new” check can be unavailable when a package's full metadata exceeds the response cap.
 - The similar-name check uses a bounded list of popular packages, not the entire registry.
 - The model explainer has been exercised against a local OpenAI-compatible test API, not a specific production provider.
+- Generate fix needs a model for any code finding. Dependency upgrades are rule-based and work without one.
+- Generate fix checks syntax for Python and plain JavaScript only. TypeScript and JSX findings are refused with a reason rather than offered a patch ShipSafe could not parse.
+- A patch is offered for a finding in one file. It does not follow a fix that must change another file as well.
+- An offered patch expires after 30 minutes and is held in memory only, so a restart loses it.
 - The example GitHub Action has not run on GitHub-hosted runners.
 - The last recorded self-scan could not query npm because the registry was unreachable. It still reported real advisories for pinned `pytest==8.3.4` and browser-test dependency `fflate==0.8.2`; neither was remediated.
 - The CLI reports JSON only. It has no SARIF output or configuration file.
@@ -715,6 +757,8 @@ No. ShipSafe checks secrets, public-registry package information, published advi
 ### What happens when the optional AI is wrong?
 
 The model can explain only a finding that ShipSafe already stored. It cannot create or remove findings, change severity, set scanner state, or decide the verdict. ShipSafe rejects unusable or overclaiming answers and falls back to its built-in text. A rescan checks the code again.
+
+For **Generate fix**, the model's line is only a candidate: ShipSafe parses it, rescans it with its own scanners, and offers the patch only when the finding is gone and nothing new appeared. The label says **Passed rescan - review and test before using**, because a rescan is not a test.
 
 ### Where does scanned code go?
 

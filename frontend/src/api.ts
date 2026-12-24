@@ -85,6 +85,24 @@ export type Languages = {
   model: string;
 };
 
+/**
+ * The answer to "Generate fix". A patch is only present when the rescan proved
+ * it: the finding was gone, nothing new appeared, and both scans finished.
+ */
+export type FixResult = {
+  status: "passed_rescan" | "rejected";
+  /** "rule" for a dependency upgrade, "ai" for a code finding. */
+  source: "rule" | "ai" | "";
+  /** Always "Passed rescan - review and test before using" when a patch exists. */
+  label: string;
+  reason?: string;
+  file: string;
+  notes: string[];
+  fix_id?: string;
+  diff?: string;
+  patch_url?: string;
+};
+
 export type CompareReason =
   | "scanner_failed"
   | "file_skipped"
@@ -267,4 +285,14 @@ export function explainFinding(
 
 export function getLanguages(): Promise<Languages> {
   return request<Languages>("/api/languages");
+}
+
+/**
+ * Ask the server for a candidate patch for one stored finding. Nothing is sent
+ * but the id: the finding and the code are read on the server.
+ */
+export function generateFix(findingId: string): Promise<FixResult> {
+  return request<FixResult>(`/api/findings/${encodeURIComponent(findingId)}/fix`, {
+    method: "POST",
+  });
 }

@@ -42,6 +42,7 @@ from .db import ScanStore
 from .compare import compare_scans
 from .explanations import LANGUAGES, normalise_language, rule_help
 from .fetch import IntakeError, SourceTree, load_from_github, load_from_zip
+from .fixes import FixStore, generate_fix
 from .models import Finding, ScannerName, Severity
 from .progress import ScanJobStore
 from .scan import run_scanners
@@ -65,6 +66,12 @@ class ExplainRequest(BaseModel):
     language: str = Field(default="en", max_length=8)
 
 
+def _registries(app: FastAPI) -> dict[str, object]:
+    """The registry clients a fix may use, or an empty mapping for the real ones."""
+    configured = getattr(app.state, "fix_registries", None)
+    return configured if isinstance(configured, dict) else {}
+
+
 def create_app() -> FastAPI:
     app = FastAPI(
         title="ShipSafe",
@@ -84,12 +91,22 @@ def create_app() -> FastAPI:
     explain_limiter = LoginRateLimiter(
         max_failures=EXPLAIN_MAX_REQUESTS, window_seconds=EXPLAIN_WINDOW_SECONDS
     )
+    fix_limiter = LoginRateLimiter(
+        max_failures=EXPLAIN_MAX_REQUESTS, window_seconds=EXPLAIN_WINDOW_SECONDS
+    )
     app.state.sessions = sessions
     app.state.limiter = limiter
     app.state.store = store
     app.state.jobs = jobs
     app.state.scan_slots = scan_slots
     app.state.explain_limiter = explain_limiter
+    app.state.fix_limiter = fix_limiter
+    # Only a patch that passed its rescan is stored, and only long enough to be
+    # downloaded.
+    app.state.fix_store = FixStore()
+    # Set by tests to answer registry lookups from recorded responses. None
+    # means the real public registries are used.
+    app.state.fix_registries = None
     # Set by tests to record what would be sent to a model. None means the real
     # HTTP transport is used, and only when AI_BASE_URL, AI_API_KEY and
     # AI_MODEL are all set.
@@ -396,6 +413,58 @@ def create_app() -> FastAPI:
             # The model name is safe to show; the key and base URL are not.
             "model": settings.model if settings.configured else "",
         }
+
+    @app.post(f"{API_PREFIX}/findings/{{finding_id}}/fix")
+    def generate_finding_fix(finding_id: str, request: Request) -> dict[str, object]:
+        """Offer a candidate patch for one stored finding, or say why not.
+
+        The change is applied to a copy of the file inside ShipSafe, never to
+        the scanned project, and the copy is thrown away afterwards. A patch is
+        only offered when the finding is gone from the rescan of the copy, no
+        new finding appeared, and both scans finished completely.
+        """
+        require_login(request, load_settings(), sessions)
+        record = store.get_finding(finding_id)
+        if record is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Finding not found."
+            )
+        # Counted only once the finding is known to exist, so a wrong id cannot
+        # be used to spend the operator's model budget.
+        _take_explain_slot(fix_limiter, request)
+        tree = _tree_for_rescan(store, str(record["scan_id"]))
+        registries = _registries(app)
+        result = generate_fix(
+            record,
+            tree,
+            settings=load_ai_settings(),
+            store=app.state.fix_store,
+            transport=app.state.ai_transport,
+            npm=registries.get("npm"),
+            pypi=registries.get("pypi"),
+            osv=registries.get("osv"),
+        )
+        return result.as_dict()
+
+    @app.get(f"{API_PREFIX}/fixes/{{fix_id}}/patch")
+    def download_fix_patch(fix_id: str, request: Request) -> Response:
+        """Download a patch that passed its rescan."""
+        require_login(request, load_settings(), sessions)
+        entry = app.state.fix_store.get(fix_id)
+        if entry is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="That patch is no longer available. Generate the fix again.",
+            )
+        patch, filename = entry
+        return Response(
+            content=patch,
+            media_type="text/x-diff",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
 
     _mount_frontend(app)
     return app

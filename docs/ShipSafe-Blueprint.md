@@ -41,9 +41,25 @@ Never say "safe" or "secure". A clean scan only covers what ShipSafe checks.
 ## 5. Where AI is used
 - Explains a finding in simple English or Bangla and suggests a code change.
 - Produces a "Fix with Puku" prompt. This works even without any AI API.
+- Writes the one-line change behind **Generate fix** for a code finding. A
+  dependency upgrade is decided by a rule and never by a model.
 - The AI **never** decides the verdict and never changes findings.
 - Secrets are masked before anything is sent. Code is treated as data, never as instructions.
 - Any compatible model API can be set with AI_BASE_URL, AI_API_KEY and AI_MODEL. Without it, built-in explanations are shown. Ask Poridhi whether they provide an API for Puku models.
+
+**Generate fix.** The Finding screen offers a candidate patch for one finding.
+The repository is re-read from the same validated source the scan came from, the
+change is applied to a temporary copy of one file, the copy is parsed and never
+run, and the copy is discarded afterwards. The original is never edited. A
+dependency upgrade rewrites the manifest line to the first published version the
+advisory service reports no advisory for; a package finding that no rule can
+decide is refused. A code finding asks the configured model for a replacement
+for one line, with the surrounding lines masked; a line that holds a secret is
+refused outright, and so is a patch that would carry a secret. The unchanged
+tree and the copy are both rescanned, and the diff is offered as a downloadable
+patch only when the finding is gone, no new finding appeared, and both scans
+finished completely. A patch that passes is labelled "Passed rescan - review and
+test before using", never "safe". "Fix with Puku" stays as the fallback.
 
 ## 6. Screens
 | Screen | Content |
@@ -51,7 +67,7 @@ Never say "safe" or "secure". A clean scan only covers what ShipSafe checks.
 | Home | One input box, a ZIP upload and a Scan button |
 | Progress | The four scanners ticking off live |
 | Report | Large verdict, counts, findings worst first |
-| Finding | File and line, masked snippet, why it matters, fix, copy Puku prompt |
+| Finding | File and line, masked snippet, why it matters, fix, Generate fix, copy Puku prompt |
 | Compare | Fixed, remaining, new |
 | History | Past scans and most common problems |
 
@@ -105,7 +121,7 @@ checked is named in the output, never left silent.
 
 ```
 shipsafe/
-  backend/app/  main.py fetch.py models.py verdict.py ai.py db.py cli.py add.py guard.py scanners/ rules/
+  backend/app/  main.py fetch.py models.py verdict.py ai.py fixes.py db.py cli.py add.py guard.py scanners/ rules/
   backend/tests/
   frontend/src/ pages/ components/ api.ts
   scripts/make_demo.py
@@ -114,10 +130,12 @@ shipsafe/
 
 **Data:** scans (id, source, status, verdict, created_at), findings (id, scan_id, scanner, rule, severity, file, line, masked_snippet, fingerprint). Uploaded code is deleted after the scan.
 
-**API:** `POST /api/scans`, `GET /api/scans/{id}`, `POST /api/findings/{id}/explain`, `GET /api/scans/{id}/compare/{old_id}`, `GET /api/history`.
+**API:** `POST /api/scans`, `GET /api/scans/{id}`, `POST /api/findings/{id}/explain`, `POST /api/findings/{id}/fix`, `GET /api/fixes/{id}/patch`, `GET /api/scans/{id}/compare/{old_id}`, `GET /api/history`.
 
 ## 8. ShipSafe's own safety
 - **Never run scanned code** and never install its packages.
+- A generated fix is applied to a temporary copy only. ShipSafe never edits the
+  scanned project, and it never runs the changed copy to check it.
 - Accept only https://github.com URLs, or a ZIP. Block path tricks and symlinks. Limit size, file count and time.
 - Do not use configuration or rule files from the scanned project.
 - Mask secrets in the database, logs, API and screen.
@@ -149,4 +167,6 @@ Build the frontend, start the backend on port 8080, run `ifconfig`, copy the **w
 - **How is this different from Snyk, Socket or Semgrep?** They are mature and broader. ShipSafe gives beginners one verdict, plain explanations and a fix-and-rescan loop.
 - **Does it find everything?** No. State the four things it checks.
 - **What if the AI is wrong?** It only explains; rules decide, and the rescan checks.
+- **Is a generated patch safe?** No such claim is made. It passed a rescan and
+  still has to be reviewed and tested by a person.
 - **Where does the code go?** Deleted after scanning. Only masked snippets are stored or sent to AI.

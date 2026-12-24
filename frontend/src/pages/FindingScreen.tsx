@@ -2,9 +2,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ApiError,
   explainFinding,
+  generateFix,
   getLanguages,
   type Explanation,
   type Finding,
+  type FixResult,
   type Language,
 } from "../api";
 import { copyText } from "../clipboard";
@@ -60,6 +62,9 @@ export function FindingScreen({
   const [modelName, setModelName] = useState("");
   const [copied, setCopied] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
+  const [fix, setFix] = useState<FixResult | null>(null);
+  const [fixing, setFixing] = useState(false);
+  const [fixError, setFixError] = useState<string | null>(null);
   const copyTimer = useRef<number | undefined>(undefined);
 
   const finding = report?.findings.find((item) => item.id === findingId) ?? null;
@@ -116,6 +121,27 @@ export function FindingScreen({
     },
     [],
   );
+
+  const requestFix = useCallback(async () => {
+    setFixing(true);
+    setFixError(null);
+    setFix(null);
+    try {
+      setFix(await generateFix(findingId));
+    } catch (cause: unknown) {
+      if (cause instanceof ApiError && cause.status === 401) {
+        onLoggedOut();
+        return;
+      }
+      setFixError(
+        cause instanceof ApiError
+          ? cause.message
+          : "The fix could not be generated.",
+      );
+    } finally {
+      setFixing(false);
+    }
+  }, [findingId, onLoggedOut]);
 
   const copyPrompt = useCallback(async (prompt: string) => {
     const ok = await copyText(prompt);
@@ -232,6 +258,70 @@ export function FindingScreen({
           </p>
         ) : (
           <p>{explanation?.fix}</p>
+        )}
+      </Panel>
+
+      <Panel className="flex flex-col gap-3">
+        <Heading level={2}>Generate fix</Heading>
+        <p className="text-[#9FB0CC]">
+          ShipSafe rewrites the line on a copy of your code, checks that the copy
+          still parses, and scans the copy again. Your own files are never
+          changed and nothing from your project is run. A patch is offered only
+          when the finding is gone from the rescan and nothing new appeared.
+        </p>
+        <div>
+          <Button onClick={() => void requestFix()} disabled={fixing}>
+            {fixing ? "Generating…" : "Generate fix"}
+          </Button>
+        </div>
+        {fixing && (
+          <p role="status" aria-live="polite" className="text-[#9FB0CC]">
+            Building a copy, checking it, and rescanning it…
+          </p>
+        )}
+        {fixError && (
+          <div role="alert" className="flex flex-col items-start gap-2">
+            <p className="text-[#F0616D]">The fix could not be generated.</p>
+            <p className="text-sm text-[#9FB0CC]">{fixError}</p>
+          </div>
+        )}
+        {fix && !fix.diff && (
+          <div role="alert" className="flex flex-col items-start gap-2">
+            <p className="text-[#F2B84B]">No patch was offered.</p>
+            <p className="text-sm text-[#9FB0CC]">{fix.reason}</p>
+            {fix.notes.map((note) => (
+              <p key={note} className="text-sm text-[#9FB0CC]">
+                {note}
+              </p>
+            ))}
+          </div>
+        )}
+        {fix?.diff && (
+          <div className="flex flex-col items-start gap-3">
+            <p className="font-semibold text-[#46C08A]">{fix.label}</p>
+            <p className="text-sm text-[#9FB0CC]">
+              {fix.source === "rule"
+                ? "Written by ShipSafe's own rule, not by a model."
+                : "Written by the model you configured, then checked by ShipSafe's scanners."}
+            </p>
+            {fix.notes.map((note) => (
+              <p key={note} className="text-sm text-[#9FB0CC]">
+                {note}
+              </p>
+            ))}
+            <CodeText>{fix.diff}</CodeText>
+            <a
+              className="rounded-lg border border-[#22304D] px-5 py-3 font-semibold hover:border-[#4F9CF9]"
+              href={fix.patch_url}
+              download
+            >
+              Download patch
+            </a>
+            <p className="text-sm text-[#9FB0CC]">
+              Apply it with <span className="font-mono">git apply</span>, then read
+              the change and test it yourself.
+            </p>
+          </div>
         )}
       </Panel>
 
