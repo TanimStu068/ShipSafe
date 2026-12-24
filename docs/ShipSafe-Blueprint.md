@@ -103,6 +103,14 @@ the push, so an unfinished scan is never a clean result. An existing hook is
 never overwritten. `git push --no-verify` bypasses the hook, so the GitHub
 Action is the second gate and is not skipped by it.
 
+**Reading a commit's tree.** The guard and the history scan read a commit's
+tree straight from git's object database: `git ls-tree` lists the entries and
+`git cat-file` reads their content. `git archive` is deliberately not used,
+because it honours the repository's own `.gitattributes`, so a file marked
+`export-ignore` would be left out of the archive and could be pushed without
+being scanned. Nothing in the repository can change what is read this way, and
+the same intake limits - file count, file size, total size - apply.
+
 **Package install guard.** `shipsafe add npm <package>` and `shipsafe add pip
 <package>` are the only commands that install anything, and only into the
 folder the user is standing in, only because the user typed them. Nothing that
@@ -116,12 +124,14 @@ scripts are warnings that stop for a typed confirmation. A check that could not
 run installs nothing. The version that was checked is the version that is
 installed, so a version range is refused. Commands are argument arrays with no
 shell, and npm install scripts are disabled unless the user asks for them. The
-direct dependencies of the version are checked the same way; anything not
-checked is named in the output, never left silent.
+installer is pinned to the public registry ShipSafe checked against, so a
+project `.npmrc`, a user `.npmrc` or a `pip.conf` cannot make it fetch from
+somewhere else. The direct dependencies of the version are checked the same
+way; anything not checked is named in the output, never left silent.
 
 ```
 shipsafe/
-  backend/app/  main.py fetch.py models.py verdict.py ai.py fixes.py db.py cli.py add.py guard.py history.py scanners/ rules/
+  backend/app/  main.py fetch.py models.py verdict.py ai.py fixes.py db.py cli.py add.py guard.py gittree.py history.py scanners/ rules/
   backend/tests/
   frontend/src/ pages/ components/ api.ts
   scripts/make_demo.py
@@ -146,13 +156,14 @@ shipsafe/
   the current files no longer hold. It reports the commit, the file, the line
   and the masked snippet — never the value — and tells the reader to change the
   key at its provider. The walk is bounded by three limits: commits, bytes read
-  and elapsed time, with a per-commit archive size limit as well. When any limit
-  stops the walk, the history is reported as incomplete and the command exits 2,
-  so a cut-off history is never read as a clean one. Nothing from a commit is
-  executed and no package is installed.
+  and elapsed time, with the same per-file and total-size intake limits as
+  every other reader. When any limit stops the walk, or a commit's tree could
+  not be read, or a current file could not be read, the history is reported as
+  incomplete and the command exits 2, so a cut-off history is never read as a
+  clean one. Nothing from a commit is executed and no package is installed.
 
 ## 9. Demo app
-`scripts/make_demo.py` creates a small flawed app in an ignored folder: a fake password, a fake key, SQL injection, an unsafe command and an invented package name confirmed absent from the registry. Nothing is installed. Generating it keeps fake secrets out of your repository.
+`scripts/make_demo.py` creates a small flawed app in an ignored folder: a fake password, a fake key, SQL injection, an unsafe command and an invented package name confirmed absent from the registry. Nothing is installed. Generating it keeps fake secrets out of your repository. `--with-repo` also makes it a git repository with one commit, so the demo can show a push blocked by the guard and an invented package blocked by `shipsafe add`.
 
 ## 10. Run on Poridhi lab
 Build the frontend, start the backend on port 8080, run `ifconfig`, copy the **wt0** address, and expose it with port 8080 in Load Balancer.

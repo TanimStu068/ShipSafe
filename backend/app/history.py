@@ -7,16 +7,19 @@ no longer appears in the current files.
 
 What it does and does not do:
 
-- It reads commits with ``git archive`` into memory and examines them with
-  ShipSafe's own secrets patterns. Nothing from a commit is executed, no
-  package is installed, and no configuration or rule file from the repository is
-  used.
+- It reads each commit's tree straight from git's object database and examines
+  it with ShipSafe's own secrets patterns. Nothing from a commit is executed, no
+  package is installed, and no configuration, attribute or rule file from the
+  repository is used.
 - It never stores, logs or returns a secret value. Only the masked snippet, the
   commit, the file and the line are reported.
 - It is bounded by three limits - commits, total bytes read and elapsed time -
-  and by the per-commit archive size the pre-push guard already uses. When any
-  limit stops the walk, the result is reported as incomplete, never as a clean
-  history.
+  and by the same per-file and total-size intake limits as every other ShipSafe
+  reader. When any limit stops the walk, the result is reported as incomplete,
+  never as a clean history.
+- A current file ShipSafe could not read makes the result incomplete too: a
+  secret cannot be called deleted when the file it would still be in was not
+  examined.
 - A reported secret must be changed at its provider. Removing it from the code
   is not enough, because the history keeps it.
 
@@ -30,8 +33,10 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .fetch import IntakeError, load_from_folder, load_from_zip
-from .guard import MAX_ARCHIVE_BYTES, GuardError, run_git
+from .config import MAX_FILE_BYTES, MAX_FILES, MAX_TOTAL_SOURCE_BYTES
+from .fetch import IntakeError, SourceTree, load_from_folder
+from .gittree import TreeReadError, read_commit_tree, tree_bytes
+from .guard import GuardError, run_git
 from .masking import mask_snippet
 from .models import Severity
 from .scanners.secrets import MAX_LINE_LENGTH, secret_candidates_in_line
@@ -134,9 +139,8 @@ def _commit_list(repository: Path, max_commits: int) -> tuple[list[tuple[str, st
     return list(reversed(entries[:max_commits])), cut_off
 
 
-def _current_texts(path: Path) -> list[str]:
-    tree = load_from_folder(path)
-    return [item.text for item in tree.files]
+def _current_tree(path: Path) -> SourceTree:
+    return load_from_folder(path)
 
 
 def scan_history(
@@ -166,7 +170,9 @@ def scan_history(
             "max_commits": max_commits,
             "max_bytes": max_bytes,
             "max_seconds": max_seconds,
-            "max_commit_archive_bytes": MAX_ARCHIVE_BYTES,
+            "max_file_bytes": MAX_FILE_BYTES,
+            "max_files_per_commit": MAX_FILES,
+            "max_total_source_bytes": MAX_TOTAL_SOURCE_BYTES,
         }
     )
     try:
@@ -177,7 +183,7 @@ def scan_history(
         return scan
 
     try:
-        current = _current_texts(start)
+        current_tree = _current_tree(start)
     except IntakeError as error:
         scan.complete = False
         scan.notes.append(
@@ -185,6 +191,20 @@ def scan_history(
             f"told apart from one that is still there: {error.message}"
         )
         return scan
+
+    current = [item.text for item in current_tree.files]
+    if current_tree.skipped_files:
+        # A secret cannot be called deleted when the file that would still hold
+        # it was not read. This is an incomplete result, never a clean one.
+        scan.complete = False
+        scan.notes.append(
+            f"{current_tree.skipped_files} current file(s) could not be read, so a "
+            "secret cannot be told apart from one that is still in the code today."
+        )
+    for note in current_tree.notes:
+        scan.complete = False
+        if note not in scan.notes:
+            scan.notes.append(note)
 
     try:
         commits, cut_off = _commit_list(repository, max_commits)
@@ -215,27 +235,13 @@ def scan_history(
             )
             break
         try:
-            completed = run_git(repository, "archive", "--format=zip", commit)
-        except GuardError as error:
+            tree = read_commit_tree(repository, commit)
+        except TreeReadError as error:
             scan.complete = False
             scan.notes.append(str(error))
-            break
-        if completed.returncode != 0:
-            scan.complete = False
-            scan.notes.append(
-                f"The tree of commit {commit[:12]} could not be read, so it was not examined."
-            )
             continue
 
-        data = completed.stdout
-        scan.bytes_read += len(data)
-        if len(data) > MAX_ARCHIVE_BYTES:
-            scan.complete = False
-            scan.notes.append(
-                f"The tree of commit {commit[:12]} is larger than ShipSafe's "
-                f"{MAX_ARCHIVE_BYTES} byte limit, so it was not examined."
-            )
-            continue
+        scan.bytes_read += tree_bytes(tree)
         if scan.bytes_read > max_bytes:
             scan.complete = False
             scan.notes.append(
@@ -243,15 +249,6 @@ def scan_history(
                 "so older commits were not examined."
             )
             break
-
-        try:
-            tree = load_from_zip(data)
-        except IntakeError as error:
-            scan.complete = False
-            scan.notes.append(
-                f"The tree of commit {commit[:12]} could not be read: {error.message}"
-            )
-            continue
 
         scan.commits_scanned += 1
         if tree.skipped_files:

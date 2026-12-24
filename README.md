@@ -277,6 +277,7 @@ ShipSafe/
 │   │   ├── cli.py                   `shipsafe scan` command
 │   │   ├── add.py                   `shipsafe add npm|pip` install guard
 │   │   ├── guard.py                 `shipsafe guard` pre-push hook
+│   │   ├── gittree.py               Reads one commit's tree from git objects
 │   │   ├── history.py               Optional deep scan of git history
 │   │   ├── scanners/                Four scanner implementations
 │   │   └── rules/                   ShipSafe Semgrep rules
@@ -374,6 +375,27 @@ cd ..
 
 The generated app contains fake runtime-generated credentials, a committed `.env`, string-built SQL, a shell command with user input, and two invented package names. The generator prints the expected file and line for every planted flaw.
 
+To show a **blocked push** and a **blocked package** as well, add `--with-repo`:
+
+```bash
+python3 scripts/make_demo.py demo-app --with-repo
+cd demo-app
+shipsafe guard install
+git remote add origin <a repository you control>
+git push origin main     # blocked: the guard scans every commit being pushed
+```
+
+`--with-repo` makes the folder a git repository with one commit, so the guard has commits to scan. The push is blocked and the hook prints each high or critical finding with its file, line and fix. Nothing is pushed and nothing is installed.
+
+The invented package names are refused by `shipsafe add`:
+
+```bash
+shipsafe add npm @shipsafe-demo/telemetry-helper   # exit 1, not installed
+shipsafe add pip shipsafe-demo-telemetry-helper     # exit 1, not installed
+```
+
+Both answers say the package was **not found on the public registry**. ShipSafe does not call it malware; it has not established that.
+
 Scan `demo.zip` in the web application, or use the API:
 
 ```bash
@@ -470,13 +492,19 @@ A secret that is still in the code today is **not** a history finding — the or
 | Commits examined | `--history-max-commits` | 100 |
 | Bytes read across commits | `--history-max-bytes` | 209,715,200 (200 MB) |
 | Elapsed time | `--history-max-seconds` | 120 |
-| Size of one commit's tree | fixed | 20 MB |
+| Size of one commit's tree | fixed | ShipSafe's per-file and total-size intake limits |
 
-When any limit stops the walk, or a commit's tree could not be read, or a file inside a commit was skipped, `history.complete` is `false` and `history.notes` says why. A cut-off history is never a clean history: the command exits 2 and the verdict becomes **Scan incomplete** unless a high or critical finding already requires **Do not ship**.
+When any limit stops the walk, or a commit's tree could not be read, or a file inside a commit was skipped, or a current file could not be read, `history.complete` is `false` and `history.notes` says why. A cut-off history is never a clean history: the command exits 2 and the verdict becomes **Scan incomplete** unless a high or critical finding already requires **Do not ship**.
+
+### Why commits are not read with `git archive`
+
+`git archive` honours the repository's own `.gitattributes`. A file marked `export-ignore` is left out of the archive, so a repository could hide a file from every ShipSafe check that read commits that way while still pushing it. An attacker review found this and it is fixed: both the history scan and the pre-push guard read the tree with `git ls-tree` and `git cat-file`, which cannot be changed by anything inside the repository.
 
 ### How it reads history
 
-Each commit's tree is read with `git archive` into memory and examined with ShipSafe's own secrets patterns. Nothing from a commit is executed, no package is installed, no configuration or rule file from the repository is used, and the working files are never written. Scanned content is data, never instructions.
+Each commit's tree is read straight from git's object database and examined with ShipSafe's own secrets patterns. Nothing from a commit is executed, no package is installed, no configuration, attribute or rule file from the repository is used, and the working files are never written. Scanned content is data, never instructions.
+
+A current file ShipSafe could not read also makes the result incomplete: a secret cannot be called deleted when the file that would still hold it was not examined.
 
 ## Adding a package
 
@@ -522,6 +550,12 @@ npm is always run with `--ignore-scripts`, and `NPM_CONFIG_IGNORE_SCRIPTS=true` 
 
 Every command is an argument array passed to `subprocess.run` with no shell, and the package name is validated against a registry-name pattern before it is used anywhere. A name like `left-pad; rm -rf /` is refused before any request or command runs.
 
+### The registry is pinned to the one that was checked
+
+ShipSafe checks a package against the public npm registry or PyPI, so the installer must fetch from the same place. A project `.npmrc`, a user `.npmrc` or a `pip.conf` could otherwise point the installer somewhere else and install a different package from the one that was checked.
+
+The install environment therefore sets `NPM_CONFIG_REGISTRY` and `PIP_INDEX_URL` to the public registries and switches the user configuration files off with `NPM_CONFIG_USERCONFIG` and `PIP_CONFIG_FILE`. An environment variable outranks both a project and a user configuration file, so a `.npmrc` in the folder cannot redirect the install. This was found by an attacker review and is covered by a test that runs the real `npm config get registry` in a folder holding a hostile `.npmrc`.
+
 ### Dependencies are checked, or the output says they were not
 
 The dependencies of the exact version are read from the registry and each one is checked the same way. A missing or vulnerable dependency blocks the install too. The output always states what was and was not checked:
@@ -553,7 +587,7 @@ pip installs into the project's own virtual environment — an activated one, th
 
 ## Pre-push guard
 
-`shipsafe guard install` writes a git `pre-push` hook. On every push it scans the commits being pushed — each commit's tree, read with `git archive` and the same in-memory ZIP intake the web application uses — and blocks the push when one of them holds a **new** high or critical finding. Nothing from the commits is executed, no package is installed, and no configuration or rule file from the repository is used.
+`shipsafe guard install` writes a git `pre-push` hook. On every push it scans the commits being pushed — each commit's tree, read straight from git's object database so that nothing in the repository, including its `.gitattributes`, can change what is scanned — and blocks the push when one of them holds a **new** high or critical finding. Nothing from the commits is executed, no package is installed, and no configuration or rule file from the repository is used.
 
 ```bash
 cd your-repository

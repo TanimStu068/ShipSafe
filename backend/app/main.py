@@ -8,6 +8,7 @@ skeleton, authentication and static file serving.
 from __future__ import annotations
 
 import logging
+import re
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -30,6 +31,7 @@ from .config import (
     EXPLAIN_MAX_REQUESTS,
     EXPLAIN_WINDOW_SECONDS,
     FRONTEND_DIST,
+    MAX_CONCURRENT_FIXES,
     MAX_CONCURRENT_SCANS,
     MAX_UPLOAD_BYTES,
     SESSION_COOKIE_NAME,
@@ -88,6 +90,9 @@ def create_app() -> FastAPI:
     # running at once is capped. Without this a logged-in client could start
     # scans until the process runs out of threads or memory.
     scan_slots = threading.Semaphore(MAX_CONCURRENT_SCANS)
+    # Generating a fix clones the repository and rescans it twice, so it holds
+    # a slot of its own for the whole request.
+    fix_slots = threading.Semaphore(MAX_CONCURRENT_FIXES)
     explain_limiter = LoginRateLimiter(
         max_failures=EXPLAIN_MAX_REQUESTS, window_seconds=EXPLAIN_WINDOW_SECONDS
     )
@@ -99,6 +104,7 @@ def create_app() -> FastAPI:
     app.state.store = store
     app.state.jobs = jobs
     app.state.scan_slots = scan_slots
+    app.state.fix_slots = fix_slots
     app.state.explain_limiter = explain_limiter
     app.state.fix_limiter = fix_limiter
     # Only a patch that passed its rescan is stored, and only long enough to be
@@ -432,18 +438,22 @@ def create_app() -> FastAPI:
         # Counted only once the finding is known to exist, so a wrong id cannot
         # be used to spend the operator's model budget.
         _take_explain_slot(fix_limiter, request)
-        tree = _tree_for_rescan(store, str(record["scan_id"]))
-        registries = _registries(app)
-        result = generate_fix(
-            record,
-            tree,
-            settings=load_ai_settings(),
-            store=app.state.fix_store,
-            transport=app.state.ai_transport,
-            npm=registries.get("npm"),
-            pypi=registries.get("pypi"),
-            osv=registries.get("osv"),
-        )
+        _take_fix_slot(fix_slots)
+        try:
+            tree = _tree_for_rescan(store, str(record["scan_id"]))
+            registries = _registries(app)
+            result = generate_fix(
+                record,
+                tree,
+                settings=load_ai_settings(),
+                store=app.state.fix_store,
+                transport=app.state.ai_transport,
+                npm=registries.get("npm"),
+                pypi=registries.get("pypi"),
+                osv=registries.get("osv"),
+            )
+        finally:
+            fix_slots.release()
         return result.as_dict()
 
     @app.get(f"{API_PREFIX}/fixes/{{fix_id}}/patch")
@@ -461,7 +471,7 @@ def create_app() -> FastAPI:
             content=patch,
             media_type="text/x-diff",
             headers={
-                "Content-Disposition": f'attachment; filename="{filename}"',
+                "Content-Disposition": f'attachment; filename="{safe_filename(filename)}"',
                 "X-Content-Type-Options": "nosniff",
             },
         )
@@ -509,6 +519,34 @@ def _take_explain_slot(limiter: LoginRateLimiter, request: Request) -> None:
             detail="Too many explanation requests. Try again shortly.",
         )
     limiter.record_failure(client)
+
+
+_FILENAME_SAFE = re.compile(r"[^A-Za-z0-9._-]")
+
+# A patch filename comes from a path in a scanned repository, so it is data.
+# Anything outside a plain character set is replaced, so a quote or a control
+# character can never reach a response header.
+def safe_filename(name: str) -> str:
+    """A download filename built only from characters that are safe in a header."""
+    base = Path(name).name
+    cleaned = _FILENAME_SAFE.sub("_", base).strip("._")
+    if not cleaned:
+        cleaned = "patch"
+    return cleaned[:100]
+
+
+def _take_fix_slot(slots: threading.Semaphore) -> None:
+    """Refuse a fix request when ShipSafe is already generating as many as it allows.
+
+    A fix re-reads the repository and rescans it twice, so an unbounded number
+    of them would exhaust the server. It is refused rather than queued, so a
+    burst fails fast instead of piling up.
+    """
+    if not slots.acquire(blocking=False):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="ShipSafe is already generating as many fixes as it allows. Try again shortly.",
+        )
 
 
 def _finding_from_record(record: dict[str, object]) -> Finding:

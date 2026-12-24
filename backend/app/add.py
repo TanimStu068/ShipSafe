@@ -54,6 +54,8 @@ from typing import Any
 
 from .manifests import NPM, PYPI, REQUIREMENT_LINE, normalise_pypi_name
 from .registries import (
+    NPM_REGISTRY,
+    PYPI_REGISTRY,
     NpmRegistry,
     OsvClient,
     PyPiRegistry,
@@ -652,19 +654,50 @@ def _pip_target_is_shipsafe(project: Path) -> bool:
 def project_environment(request: Request) -> dict[str, str]:
     """The environment the installer runs in.
 
-    ``NPM_CONFIG_IGNORE_SCRIPTS`` is set as well as the flag, so a project
-    ``.npmrc`` cannot switch install scripts back on. It is only left unset
-    when the user passed ``--allow-scripts``, which is itself an explicit
-    choice. The project's own configuration is otherwise left alone: this is
-    the user's own project and they asked for this install.
+    Two things are pinned here, both found during an attacker review.
+
+    **The registry.** ShipSafe checked a package against the public npm
+    registry or PyPI, so the installer must fetch from the same place. A
+    project ``.npmrc``, a user ``.npmrc`` or a ``pip.conf`` can point the
+    installer somewhere else, which would install a different package from the
+    one that was checked. ``NPM_CONFIG_REGISTRY`` and ``PIP_INDEX_URL`` are
+    environment variables, and an environment variable outranks both a project
+    and a user configuration file, so setting them pins the registry. The user
+    configuration files are switched off as well.
+
+    **Install scripts.** ``NPM_CONFIG_IGNORE_SCRIPTS`` is set as well as the
+    flag, so a project ``.npmrc`` cannot switch install scripts back on. It is
+    only left unset when the user passed ``--allow-scripts``, which is itself an
+    explicit choice.
+
+    The project's own configuration is otherwise left alone: this is the user's
+    own project and they asked for this install.
     """
-    environment = {key: value for key, value in os.environ.items() if key != "NPM_CONFIG_IGNORE_SCRIPTS"}
+    environment = {
+        key: value
+        for key, value in os.environ.items()
+        if key
+        not in {
+            "NPM_CONFIG_IGNORE_SCRIPTS",
+            "NPM_CONFIG_REGISTRY",
+            "npm_config_registry",
+            "NPM_CONFIG_USERCONFIG",
+            "npm_config_userconfig",
+            "PIP_INDEX_URL",
+            "PIP_CONFIG_FILE",
+        }
+    }
     if not environment.get("PATH"):
         environment["PATH"] = "/usr/bin:/bin"
     if not request.allow_scripts:
         environment["NPM_CONFIG_IGNORE_SCRIPTS"] = "true"
     environment["NPM_CONFIG_FUND"] = "false"
     environment["NPM_CONFIG_AUDIT"] = "false"
+    # The public registries ShipSafe checked against, and nothing else.
+    environment["NPM_CONFIG_REGISTRY"] = NPM_REGISTRY
+    environment["NPM_CONFIG_USERCONFIG"] = os.devnull
+    environment["PIP_INDEX_URL"] = f"{PYPI_REGISTRY}/simple"
+    environment["PIP_CONFIG_FILE"] = os.devnull
     return environment
 
 

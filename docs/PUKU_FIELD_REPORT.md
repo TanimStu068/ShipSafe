@@ -1927,3 +1927,179 @@ log honestly here, commit and push.
   anywhere.
 - The trial repository lived under `/tmp`. Nothing was written into this
   repository by a trial.
+
+---
+
+## Task 15 - Fresh-clone acceptance, attacker review, and the demo gates
+
+**Model:** Claude Opus 4.8
+
+**What was asked**
+Test everything from a fresh clone, review the four new features as an attacker,
+fix high and medium problems, and update the demo script to show a blocked push
+and a blocked fake package. Report pass or fail with evidence. Then add tests,
+run all old and new tests, try the feature for real, update the README and the
+blueprint, log honestly here, commit and push.
+
+The four features reviewed are the pre-push guard, the package install guard,
+Generate fix, and the deep history scan.
+
+**Fresh clone**
+- `git clone https://github.com/TanimStu068/ShipSafe.git /tmp/ssfresh` at
+  `58645a0`.
+- `python3 -m venv .venv`, then the three documented install commands. Semgrep
+  1.190.0 installed.
+- **First run failed.** `pytest` exited 4 with
+  `TypeError: Router.__init__() got an unexpected keyword argument 'on_startup'`,
+  because installing `requirements-semgrep.txt` moves `starlette` and
+  `pydantic` off the versions FastAPI 0.115.6 needs. This is the documented
+  order problem: the README's third command, which re-pins those two, had not
+  been run yet.
+- **After the documented re-pin**, the backend suite reported 663 passed and 15
+  skipped. The 15 skips were `tests/test_static_serving.py`, because
+  `frontend/dist` does not exist in a fresh clone.
+- `npm ci` and `npm run build` in `frontend/` succeeded, transforming 27 modules.
+- **After the build**, the backend suite reported **678 passed, 1 warning in
+  31.44s**, process exit 0, and the Semgrep rule self-test reported 15/15.
+
+**Attacker review: what was found**
+
+1. **High - a file hidden from `git archive`.** A `.gitattributes` with
+   `secret.py export-ignore` makes `git archive` leave that file out. Both the
+   pre-push guard and the history scan read commits that way. Reproduced on a
+   real repository: the guard reported "no new high or critical finding" and
+   exit 0 while the pushed commit carried an AWS access key id, and the history
+   scan reported `complete: true` with no findings.
+2. **High - a history scan that ignored unreadable current files.** When a
+   current file could not be read, the scan still reported `complete: true`, so
+   a secret still present in the code today could be reported as deleted.
+3. **Medium - a redirected registry.** A project `.npmrc` or a `pip.conf` could
+   make the installer fetch from somewhere other than the registry ShipSafe
+   checked. Confirmed with the real npm: a project `.npmrc` overriding the
+   registry, and an environment variable overriding the project file.
+4. **Medium - an unsanitised patch filename.** A quote in a repository path
+   reached the `Content-Disposition` response header. Confirmed that a path
+   `a";b.py` produced `filename="shipsafe-a";b.py.patch"`.
+5. **Medium - unbounded fix generation.** Nothing limited how many fixes could
+   run at once, though each one re-reads the repository and rescans it twice.
+
+Things checked that were **not** problems, and why:
+
+- `core.fsmonitor` and `core.hooksPath` in a scanned repository do not run code
+  through the git commands ShipSafe uses; the marker file was never created.
+- A ZIP entry whose name holds a newline is refused by the intake, so it never
+  reaches a filename.
+- A symlink and a submodule in a commit are skipped and counted, never followed.
+- The mask never carries the value: the trial found no occurrence of the key in
+  the report or on stderr.
+
+**What was fixed**
+
+- **New `backend/app/gittree.py`.** A commit's tree is read straight from git's
+  object database: `git ls-tree -r -z --full-tree` lists the entries,
+  `git cat-file --batch-check` reports each object's size so an oversized file
+  is refused before it is read, and `git cat-file --batch` reads the content.
+  Attributes are never consulted, so nothing in the repository can change what
+  is scanned. The same intake limits apply, and symlinks and submodules are
+  skipped and counted.
+- **`backend/app/guard.py`** reads commits through that module instead of
+  `git archive`.
+- **`backend/app/history.py`** reads commits the same way, and now reports
+  `complete: false` when a current file could not be read, with the reason.
+- **`backend/app/add.py`** pins the install environment to the public
+  registries (`NPM_CONFIG_REGISTRY`, `PIP_INDEX_URL`) and switches the user
+  configuration files off (`NPM_CONFIG_USERCONFIG`, `PIP_CONFIG_FILE`).
+- **`backend/app/main.py`** sanitises the patch download filename to a safe
+  character set and bounds it, and refuses a third concurrent fix with 429.
+- **`backend/app/config.py`** gained `MAX_CONCURRENT_FIXES = 2`.
+- **`scripts/make_demo.py`** gained `--with-repo`, which makes the generated
+  app a git repository with one commit and prints the blocked-push and
+  blocked-package commands.
+- **`docs/DEMO_SCRIPT.md`** gained the same two demonstrations with the real
+  output and the wording to use and to avoid.
+
+**Evidence after the fixes**
+- On the same repository that defeated the guard before, the guard now reports
+  `1 new high or critical finding(s)` for `secret.py` and exits 1.
+- The history scan now reports the secret hidden from `git archive`.
+- `npm config get registry` in a folder holding a hostile `.npmrc` now answers
+  `https://registry.npmjs.org`.
+
+**Errors**
+1. The fresh clone's first `pytest` run failed with a FastAPI/starlette version
+   conflict, because the documented re-pin command had not been run. Not a
+   product defect; the README's install order is correct as written.
+2. The new test module was first written against a `Request` constructor that
+   omits three required fields, so six tests failed with `TypeError`. A
+   `request_for` helper was added.
+3. One test asserted `npm config get registry` returns a trailing slash; npm
+   returns the value as written. The assertion was corrected.
+4. The first trial of the blocked push used `set -e`, so the guard's correct
+   exit code 1 stopped the script before the output was read.
+
+**Fixes**
+1. None needed in the product. The order is documented in the README.
+2. Test helper added.
+3. Assertion corrected.
+4. No product change; the exit code is the contract.
+
+**Retries**
+- Fresh clone: 1 clone, 2 backend runs (663 passed / 15 skipped before the
+  frontend build, 678 passed after).
+- `backend/tests/test_attacker_review.py`: 3 runs. 7 failed, then 1 failed,
+  then 30 passed.
+- Full backend suite: 3 runs after the fixes, each 708 passed, 1 warning, in
+  50.97s, 51.33s and 51.33s, process exit 0. Before this task the suite was 678.
+- Semgrep rule self-test: 1 run, 15/15.
+- Frontend: `npx tsc --noEmit` exit 0, `npm run build` exit 0.
+- Playwright: 1 run against a backend started for this task on port 8097,
+  **80 passed (1.6m)**, process exit 0, across phone-360 and desktop. The server
+  was stopped afterwards and the port confirmed free.
+- Real trials: 1 blocked push on a throwaway repository, 1 blocked push on the
+  generated demo app, 1 blocked npm package and 1 blocked pip package against
+  the real public registries.
+
+**Real trials, in detail**
+- **Blocked push, throwaway repository** (`/tmp/demo`): the hook reported 1 new
+  high finding for `config.py:1` and the push failed with exit 1.
+- **Blocked push, generated demo app** (`/tmp/demogen`): the hook reported high
+  findings for `app/report.py:8`, `app/users.py:7`, `package.json:6` and
+  `requirements.txt:1`, and the push failed. The bare remote held no commits
+  afterwards, so nothing was pushed. No AWS key value appeared in the hook
+  output.
+- **Blocked package, real registries:** `shipsafe add npm
+  @shipsafe-demo/telemetry-helper` and `shipsafe add pip
+  shipsafe-demo-telemetry-helper` both exited 1 with "not found on the public
+  registry" and installed nothing.
+- **History scan on the generated demo app:** `complete: true`, 1 commit, 0
+  history findings, because the secret is still in the current files and the
+  ordinary scan already reports it.
+
+**Tests**
+- `backend/tests/test_attacker_review.py` adds 30 tests, one per finding plus
+  the negative checks. They cover: `git archive` really leaving out the hidden
+  file; the tree reader seeing it; the guard blocking the push; a wildcard and a
+  folder attribute; the history scan reporting it; a symlink and a submodule in
+  a commit being skipped; an unreadable commit being an error; an unreadable or
+  symlinked current file making the history scan incomplete; the pinned npm and
+  PyPI registries; a registry the caller set being replaced; the user
+  configuration files being off; install scripts still being disabled; the real
+  npm not being fooled by a project `.npmrc`; the download filename for six
+  inputs and its bounds; the fix slot being refused and released; and a clean
+  push still being allowed.
+
+**Not done, or worth knowing**
+- The history scan and the guard read commits reachable from `HEAD` or from the
+  ref being pushed. Objects that are unreachable, in a reflog or in a stash are
+  still not examined.
+- A submodule's content is not read, because it lives in another repository. It
+  is reported as skipped, so the scan is incomplete rather than clean.
+- The registry pin covers the package index. It does not verify a package's
+  signature or its published tarball against the registry's metadata.
+- `shipsafe add pip` still builds a source distribution when a project publishes
+  no wheel, which runs that project's build code. This is documented and
+  unchanged.
+- The fix concurrency cap is a semaphore in one process. A deployment with
+  several workers gets one cap per worker.
+- The fresh clone, the trial repositories and the trial server all lived under
+  `/tmp`. Nothing was written into this repository by a trial.

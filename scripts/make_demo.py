@@ -10,6 +10,10 @@ demo-app/ is ignored by git for the same reason.
 
 Usage:
     python3 scripts/make_demo.py [target_dir]
+    python3 scripts/make_demo.py demo-app --with-repo
+
+``--with-repo`` also makes the target a git repository with one commit, so the
+demo can show a push being blocked by ``shipsafe guard``.
 """
 
 from __future__ import annotations
@@ -17,6 +21,7 @@ from __future__ import annotations
 import argparse
 import secrets
 import string
+import subprocess
 import sys
 from pathlib import Path
 
@@ -26,6 +31,42 @@ INVENTED_PYPI_PACKAGE = "shipsafe-demo-telemetry-helper"
 INVENTED_NPM_PACKAGE = "@shipsafe-demo/telemetry-helper"
 
 ALPHABET = string.ascii_letters + string.digits
+
+GIT_ENVIRONMENT = {
+    "PATH": "/usr/bin:/bin",
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_CONFIG_GLOBAL": "/dev/null",
+    "GIT_AUTHOR_NAME": "ShipSafe demo",
+    "GIT_AUTHOR_EMAIL": "demo@example.invalid",
+    "GIT_COMMITTER_NAME": "ShipSafe demo",
+    "GIT_COMMITTER_EMAIL": "demo@example.invalid",
+}
+
+
+def make_repository(target: Path) -> None:
+    """Turn the generated app into a git repository with one commit.
+
+    Only git's own commands run here, and only in the folder this script just
+    wrote. Nothing from the demo app is executed.
+    """
+    for arguments in (
+        ("init", "--initial-branch=main"),
+        ("add", "-A"),
+        ("commit", "-m", "Add the demo app"),
+    ):
+        completed = subprocess.run(
+            ["git", *arguments],
+            cwd=str(target),
+            env=GIT_ENVIRONMENT,
+            capture_output=True,
+            check=False,
+        )
+        if completed.returncode != 0:
+            # git's own message can quote a file name from the app, so it is
+            # not printed.
+            raise SystemExit(
+                f"git {' '.join(arguments)} failed, so the demo repository was not created."
+            )
 
 
 def fake_password() -> str:
@@ -93,6 +134,14 @@ def main() -> int:
         default="demo-app",
         help="Directory to write (default: demo-app)",
     )
+    parser.add_argument(
+        "--with-repo",
+        action="store_true",
+        help=(
+            "also make the target a git repository with one commit, so the demo "
+            "can show a blocked push"
+        ),
+    )
     arguments = parser.parse_args()
     target = Path(arguments.target).resolve()
 
@@ -117,6 +166,19 @@ def main() -> int:
     print("  app/report.py line 8  shell=True with user input")
     print(f"  requirements.txt line 1  invented PyPI package {INVENTED_PYPI_PACKAGE}")
     print(f"  package.json line 6      invented npm package {INVENTED_NPM_PACKAGE}")
+
+    if arguments.with_repo:
+        make_repository(target)
+        print()
+        print("The folder is a git repository with one commit.")
+        print("To show a blocked push:")
+        print("  shipsafe guard install")
+        print("  git commit --allow-empty -m 'a change'")
+        print("  git push origin main        # blocked by the guard")
+        print("To show a blocked package:")
+        print(f"  shipsafe add npm {INVENTED_NPM_PACKAGE}")
+        print(f"  shipsafe add pip {INVENTED_PYPI_PACKAGE}")
+
     print("Nothing was installed and nothing was executed.")
     return 0
 

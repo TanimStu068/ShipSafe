@@ -48,6 +48,12 @@ SCAN_TIMEOUT_SECONDS = 60
 # queued, so a burst cannot pile up work.
 MAX_CONCURRENT_SCANS = 2
 
+# Generating a fix re-reads the repository and runs two full rescans, so it is
+# far heavier than an explanation. It is capped separately from scans: two at a
+# time, and a request beyond that is refused rather than queued, so a burst
+# cannot pile up clones, rescans and model calls.
+MAX_CONCURRENT_FIXES = 2
+
 # The explainer can call a paid model, so it is limited per client address.
 # Opening a finding asks for an explanation, so the limit has to allow a
 # reader to work through a report: 60 a minute still stops a client from

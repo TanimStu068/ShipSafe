@@ -124,3 +124,70 @@ Close:
 - Do not call a package absent from a public registry malware.
 - Do not imply an optional model determined the verdict.
 - Do not imply an incomplete scan was clean.
+
+## Optional extra — a blocked push and a blocked package
+
+This section uses the two local gates added after the web flow: `shipsafe guard`
+and `shipsafe add`. It needs the demo app generated with `--with-repo`:
+
+```bash
+python3 scripts/make_demo.py demo-app --with-repo
+cd demo-app
+```
+
+### Blocked push
+
+```bash
+shipsafe guard install
+git remote add origin <a repository you control>
+git push origin main
+```
+
+The hook scans every commit being pushed and blocks the push. The output names
+each high or critical finding with its file, line and a one-line fix:
+
+```text
+ShipSafe guard scanned 1 commit(s) being pushed (1 ref(s)).
+ShipSafe guard blocked this push: 6 new high or critical finding(s) in the commits being pushed.
+
+New high or critical findings:
+  high  python-subprocess-shell-true  app/report.py:8
+      A command is run through a shell
+      Fix: Pass the command as a list of arguments and leave shell off: subprocess.run(["ls", path]).
+      fingerprint: d7e86753071be5e7
+  ...
+```
+
+Say:
+
+> “The push is blocked before anything leaves the machine. The guard reads each commit’s tree the way git stores it, so nothing in the repository — not even its own `.gitattributes` — can hide a file from the check.”
+
+Do not say the guard makes the repository safe. It blocks new high and critical findings from the four scanners, and `git push --no-verify` bypasses it; the GitHub Action is the second gate.
+
+### Blocked package
+
+```bash
+shipsafe add npm @shipsafe-demo/telemetry-helper
+shipsafe add pip shipsafe-demo-telemetry-helper
+```
+
+Both exit 1 and install nothing:
+
+```text
+ShipSafe checked @shipsafe-demo/telemetry-helper (no version) from the public npm registry.
+  Not found on the public registry.
+
+ShipSafe did not install this package:
+  - @shipsafe-demo/telemetry-helper: not found on the public npm registry. It may be private, or the name may be wrong.
+```
+
+Say:
+
+> “The package was not found on the public registry, so nothing was installed. It may be private or the name may be wrong — but an invented name is a supply-chain risk, because somebody else can register it.”
+
+Do not call the package malware. ShipSafe has not established that.
+
+### Also worth knowing for questions
+
+- The registry is pinned for the install, so a project `.npmrc` or a `pip.conf` cannot make `shipsafe add` fetch from somewhere else.
+- `shipsafe scan . --history` reports secrets that were deleted from the current files but are still in the repository's history, with the commit, the file and a masked snippet.

@@ -53,7 +53,7 @@ from pathlib import Path
 from typing import Any
 
 from .explanations import rule_help
-from .fetch import IntakeError, load_from_zip
+from .gittree import TreeReadError, read_commit_tree
 from .models import Finding, ScannerState
 from .registries import NpmRegistry, OsvClient, PyPiRegistry
 from .scan import run_scanners
@@ -69,7 +69,6 @@ BASELINE_VERSION = 1
 HOOK_NAME = "pre-push"
 HOOK_MARKER = "Installed by `shipsafe guard install`"
 GIT_TIMEOUT_SECONDS = 60
-MAX_ARCHIVE_BYTES = 20 * 1024 * 1024
 # Every commit being pushed is scanned, so a secret added in one commit and
 # removed in a later one still blocks: the history keeps it. A push larger
 # than this is refused rather than partly checked, because a partly checked
@@ -432,28 +431,16 @@ def scan_commit(
 ) -> TreeScan:
     """Scan the tree of one commit, without running anything from it.
 
-    ``git archive`` writes a ZIP of the tree to stdout; the same in-memory ZIP
-    intake the web application uses reads it, so the limits and the refusals are
-    identical and nothing is ever written to disk.
+    The tree is read straight from git's object database. ``git archive`` is
+    deliberately not used: it honours the repository's own ``.gitattributes``,
+    so a file marked ``export-ignore`` would be left out of the archive and
+    could be pushed without being scanned. Reading the objects means nothing in
+    the repository can change what is scanned, and nothing is written to disk.
     """
-    completed = run_git(repository, "archive", "--format=zip", commit)
-    if completed.returncode != 0:
-        raise GuardError(
-            f"the tree of commit {commit[:12]} could not be read, so it was not scanned. "
-            "Fetch the remote and push again."
-        )
-    data = completed.stdout
-    if len(data) > MAX_ARCHIVE_BYTES:
-        raise GuardError(
-            f"the tree of commit {commit[:12]} is larger than ShipSafe's limit, "
-            "so it was not scanned."
-        )
     try:
-        tree = load_from_zip(data)
-    except IntakeError as error:
-        raise GuardError(
-            f"the tree of commit {commit[:12]} could not be read: {error.message}"
-        ) from error
+        tree = read_commit_tree(repository, commit)
+    except TreeReadError as error:
+        raise GuardError(str(error)) from error
 
     result = run_scanners(tree, npm=npm, pypi=pypi, osv=osv)
     return TreeScan(
