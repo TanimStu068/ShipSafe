@@ -2409,3 +2409,123 @@ honestly here, commit and push.
   writes text files; it is not affected by anything in a scanned project.
 - The trial server, trial database and trial files lived under `/tmp`; nothing
   was written into this repository by a trial.
+
+
+---
+
+## Task 18 - No-argument scan, HTML report and one-command setup
+
+**Model:** Claude Opus 4.8
+
+**What was asked**
+Make `shipsafe` with no arguments scan the current folder and print a short
+colourful summary with the next step. Add an export of one self-contained HTML
+report with the date, the checks run, the checks skipped and the limitations.
+Mask all secrets and escape all code text. Add a one-command setup script and
+verify it from a fresh clone. Then add tests, run all tests, try it in the
+terminal or browser, update the README, record the result here, and commit and
+push.
+
+**What was built**
+- `backend/app/cli.py`: `shipsafe` with no command now scans `.` and prints
+  the verdict, the four severity counts, anything that was not checked, the
+  first three findings and a next step chosen from the exit code. The verdict
+  line and the next step are coloured (red / amber / green / grey); the words
+  carry the meaning, so colour is never the only signal. Colour is used only
+  when stdout is a terminal and is switched off by `NO_COLOR`. The no-argument
+  run accepts `--output`, `--html` and the `--history` options and returns the
+  same exit codes as `shipsafe scan`. `shipsafe scan` also gained `--html`.
+- `backend/app/report_html.py`: one self-contained HTML document — its own
+  stylesheet, no script, no external asset — with the date, the source, the
+  verdict, the counts, **Checks run**, **Checks skipped**, **Limitations**,
+  every finding with its masked source line, and the git-history section when
+  one was scanned. Every value that came from a scan is escaped with
+  `html.escape` before it is written.
+- `backend/app/sanitize.py`: a report-wide masking pass. Every secret value the
+  secrets rules recognise anywhere in the tree is collected into a local set,
+  the whole report is redacted with it, and the set is dropped when the call
+  returns. This closes the gap where one scanner quotes a line that another
+  scanner's rule recognises as a secret.
+- `scripts/setup.sh`: one command that creates `.venv`, installs the pinned
+  backend requirements, installs Semgrep and restores the two versions FastAPI
+  needs, installs the `shipsafe` command, builds the frontend, and checks the
+  command runs. `SHIPSAFE_VENV` moves the environment. It reads only this
+  repository's own dependency files.
+- `.gitignore`: `shipsafe-report.html` added next to `shipsafe-report.json`.
+
+**Tests**
+- `backend/tests/test_report_html.py` (16 new cases): secret values are
+  collected from a tree; the report-wide pass masks strings in dicts and lists
+  and leaves numbers, booleans and `None` alone; the document is one file with
+  no script and no external URL; it states the date, the checks that ran, the
+  checks that did not run (a failed scanner, a scanner not run, skipped files),
+  and every limitation; a hostile snippet, path and rule name are escaped and
+  never become markup; the verdict kind is stable for all four verdicts and
+  unknown text; the history section appears only when history was scanned; and
+  a real folder scan never puts the raw secret in the report or its HTML.
+- `backend/tests/test_cli.py` (5 new cases): no arguments scans the current
+  folder and prints the verdict, the next step and a finding without the raw
+  secret; it reports what was not checked when a scanner failed; it writes the
+  HTML report; `shipsafe scan --html` writes it too; and the summary carries
+  no escape codes when colour is off.
+
+**Verification**
+- Backend, full suite: **753 passed, 1 warning in 54.39s**, exit 0. The suite
+  was 732 before this task.
+- Browser, full Playwright suite against a real backend on a trial database
+  under `/tmp`: **112 passed (2.0m)**, exit 0, across `phone-360` and desktop.
+  No frontend source changed in this task; the suite was run to confirm the
+  shared scanner and report code did not break the screens.
+- Fresh clone: `git clone` of this repository into `/tmp/freshclone`, then
+  `./scripts/setup.sh` — exit 0, frontend built, `shipsafe --help` ran. The
+  installed command then scanned the clone and returned exit 1 with the
+  summary, and `shipsafe scan . --html` wrote a 41 KB report with no `<script`.
+
+**Real trial, in detail**
+- A throwaway folder with a fake AWS access key id was scanned with
+  `python -m app.cli` from inside it. Output: `ShipSafe: Do not ship`, the
+  counts, the one finding, the next step, and the two commands for the full
+  reports. Exit 1. The raw key was absent from stdout and from the HTML file.
+- The same run under a pseudo-terminal (`script -qec`) showed the ANSI colour
+  codes on the verdict line and the next step, so colour works on a terminal
+  and is off when piped.
+- A second throwaway folder with an unparseable JavaScript file and a file
+  named `weird<name>.py` whose source line contained
+  `<img src=x onerror="alert(1)">` and a fake key: the summary reported
+  `Not checked: risky_code failed`, and the HTML showed `Risky code: Did not
+  finish` under **Checks skipped**, the path as `weird&lt;name&gt;.py`, the
+  snippet as `AWS_KEY = &quot;[REDACTED]&quot;`, and no raw `onerror` attribute.
+- The exported HTML was served over `http://127.0.0.1:8123` and opened in the
+  browser. The page showed the title, the date, the source, the verdict, the
+  counts, **Checks run** with all four scanners, **Checks skipped** with
+  "Nothing was skipped.", all six limitations, the findings table with the
+  masked line, and the footer.
+- The trial servers, trial database and trial files lived under `/tmp`; the
+  local report server and the trial backend were both stopped afterwards.
+
+**Errors and fixes**
+1. The first run of the new HTML tests failed 4 cases. Two were real: scanner
+   states arrived as `ScannerState` enum members, so `str(state)` rendered as
+   `ScannerState.FAILED` instead of `Did not finish`; a helper now reads
+   `state.value`. Two were test mistakes: the limitation text is escaped in the
+   document, and the phrase "Git history" also appears inside a limitation, so
+   the assertions now compare the escaped text and the `<h2>` heading. The
+   targeted rerun passed 48 cases.
+2. A `chmod +x scripts/setup.sh` was run from `backend/` and failed with
+   "No such file or directory"; it was rerun from the repository root. The
+   executable bit was set before the commit, so `git clone` carried it.
+3. The browser refused `file:///tmp/sstrial/report.html` ("only http and https
+   are supported"), so the report was served from a local static server and
+   opened over `http://127.0.0.1:8123` instead.
+
+**Not done, or worth knowing**
+- The HTML report is written by the command line only. The web application
+  stores scans in its database but has no HTML export; that was not requested.
+- Running `shipsafe` inside this repository reports its own test fixtures as
+  findings (fake keys and private-key blocks written by the scanner tests), so
+  a self-scan of ShipSafe is expected to read **Do not ship**. Those values are
+  fixtures, not real credentials.
+- The no-argument run writes the full JSON report only when `--output` is
+  given; stdout stays a short summary so it can be read at a glance.
+- `scripts/setup.sh` installs from PyPI and the npm registry, so it needs
+  network access and does not pin Node.js or npm versions.
