@@ -1,0 +1,16 @@
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+
+# Local database
+*.db
+
+# Generated demo app (fake secrets must never be committed)
+demo-app/
