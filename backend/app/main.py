@@ -25,15 +25,19 @@ from .auth import (
     require_login,
     set_session_cookie,
 )
+from .ai import explain_finding
 from .config import (
     FRONTEND_DIST,
     MAX_UPLOAD_BYTES,
     SESSION_COOKIE_NAME,
     database_path,
+    load_ai_settings,
     load_settings,
 )
 from .db import ScanStore
+from .explanations import LANGUAGES, normalise_language, rule_help
 from .fetch import IntakeError, SourceTree, load_from_github, load_from_zip
+from .models import Finding, ScannerName, Severity
 from .progress import ScanJobStore
 from .scan import run_scanners
 from .verdict import compute_verdict
@@ -44,6 +48,16 @@ logger = logging.getLogger("shipsafe.api")
 
 class LoginRequest(BaseModel):
     password: str = Field(min_length=1, max_length=512)
+
+
+class ExplainRequest(BaseModel):
+    """Only the language is accepted from the client.
+
+    The finding itself is read from the database by id, so a client cannot send
+    its own text to be explained or to be put into a model request.
+    """
+
+    language: str = Field(default="en", max_length=8)
 
 
 def create_app() -> FastAPI:
@@ -62,6 +76,10 @@ def create_app() -> FastAPI:
     app.state.limiter = limiter
     app.state.store = store
     app.state.jobs = jobs
+    # Set by tests to record what would be sent to a model. None means the real
+    # HTTP transport is used, and only when AI_BASE_URL, AI_API_KEY and
+    # AI_MODEL are all set.
+    app.state.ai_transport = None
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next) -> Response:
@@ -227,9 +245,49 @@ def create_app() -> FastAPI:
     @app.get(f"{API_PREFIX}/history")
     def history(request: Request) -> dict[str, object]:
         require_login(request, load_settings(), sessions)
+        problems = store.most_common_problems()
+        for problem in problems:
+            # The plain-language title comes from ShipSafe's own table, so the
+            # History screen never has to carry a second copy of it.
+            problem["title"] = rule_help(str(problem["rule"]), "en").title
         return {
             "scans": store.list_history(),
-            "most_common_problems": store.most_common_problems(),
+            "most_common_problems": problems,
+        }
+
+    @app.post(f"{API_PREFIX}/findings/{{finding_id}}/explain")
+    def explain(finding_id: str, payload: ExplainRequest, request: Request) -> dict[str, str]:
+        """Explain one stored finding in English or Bangla.
+
+        The explainer only writes words about a finding that already exists.
+        It cannot change the verdict, the counts or the findings, so the answer
+        is returned on its own and is never written back to the scan.
+        """
+        require_login(request, load_settings(), sessions)
+        record = store.get_finding(finding_id)
+        if record is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Finding not found."
+            )
+        language = normalise_language(payload.language)
+        explanation = explain_finding(
+            _finding_from_record(record),
+            language,
+            settings=load_ai_settings(),
+            transport=app.state.ai_transport,
+        )
+        return explanation.as_dict()
+
+    @app.get(f"{API_PREFIX}/languages")
+    def languages(request: Request) -> dict[str, object]:
+        """The languages the explainer can write in, and whether a model is set."""
+        require_login(request, load_settings(), sessions)
+        settings = load_ai_settings()
+        return {
+            "languages": list(LANGUAGES),
+            "ai_configured": settings.configured,
+            # The model name is safe to show; the key and base URL are not.
+            "model": settings.model if settings.configured else "",
         }
 
     _mount_frontend(app)
@@ -245,6 +303,20 @@ def _read_upload(upload: UploadFile) -> bytes:
             detail="That upload is larger than the limit.",
         )
     return data
+
+
+def _finding_from_record(record: dict[str, object]) -> Finding:
+    """Rebuild a Finding from its stored row, so the explainer reads the same
+    masked snippet the report shows."""
+    return Finding(
+        scanner=ScannerName(str(record["scanner"])),
+        rule=str(record["rule"]),
+        severity=Severity(str(record["severity"])),
+        file=str(record["file"]),
+        line=int(record["line"]),
+        masked_snippet=str(record["masked_snippet"]),
+        fingerprint=str(record["fingerprint"]),
+    )
 
 
 def _store_scan(

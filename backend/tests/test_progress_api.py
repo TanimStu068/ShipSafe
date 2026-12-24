@@ -11,6 +11,7 @@ These tests use the recorded-registry transport, so no test touches the network.
 from __future__ import annotations
 
 import io
+import json
 import time
 import zipfile
 
@@ -271,7 +272,17 @@ def test_history_never_returns_a_snippet(logged_in: TestClient) -> None:
     assert "findings" not in body["scans"][0]
     assert "masked_snippet" not in body["scans"][0]
     for problem in body["most_common_problems"]:
-        assert set(problem) == {"rule", "scanner", "severity", "total", "scans"}
+        # "title" is ShipSafe's own plain-language wording for the rule.
+        assert set(problem) == {
+            "rule",
+            "title",
+            "scanner",
+            "severity",
+            "total",
+            "scans",
+        }
+        assert problem["title"]
+    assert "masked_snippet" not in json.dumps(body)
 
 
 def test_most_common_problems_never_exceed_the_default_limit(logged_in: TestClient) -> None:

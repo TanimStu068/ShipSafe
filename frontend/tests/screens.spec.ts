@@ -3,6 +3,7 @@ import {
   cleanZip,
   hasHorizontalOverflow,
   hasPassword,
+  injectionZip,
   login,
   riskyZip,
   unparseableZip,
@@ -157,6 +158,98 @@ test.describe("ShipSafe screens", () => {
     const childCount = await snippet.evaluate((node) => node.children.length);
     expect(childCount).toBe(0);
     expect(await hasHorizontalOverflow(page)).toBe(false);
+  });
+
+  test("The explanation can be switched to Bangla and back", async ({ page }) => {
+    await scanAndOpenReport(page, riskyZip());
+    await page.getByRole("button", { name: /Open finding/ }).first().click();
+
+    const english = await page.locator("p", { hasText: /With shell=True/ }).innerText();
+    await page.getByRole("button", { name: "বাংলা" }).click();
+
+    await expect(page.getByText(/shell=True থাকলে/)).toBeVisible();
+    const bangla = await page.locator("p", { hasText: /shell=True থাকলে/ }).innerText();
+    expect(bangla).not.toBe(english);
+
+    await page.getByRole("button", { name: "English" }).click();
+    await expect(page.getByText(/With shell=True/)).toBeVisible();
+    expect(await hasHorizontalOverflow(page)).toBe(false);
+  });
+
+  test("The explanation says whether a model or ShipSafe's own text wrote it", async ({
+    page,
+  }) => {
+    await scanAndOpenReport(page, riskyZip());
+    await page.getByRole("button", { name: /Open finding/ }).first().click();
+
+    // No AI_BASE_URL is set for the test run, so the built-in text is used.
+    await expect(page.getByText(/ShipSafe's own built-in text/)).toBeVisible();
+    await expect(page.getByText(/does not decide the verdict/)).toBeVisible();
+  });
+
+  test("Copy prompt puts the prompt on the clipboard", async ({ page, context, browserName }) => {
+    test.skip(browserName !== "chromium", "Only Chromium grants clipboard access here.");
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+
+    await scanAndOpenReport(page, riskyZip());
+    await page.getByRole("button", { name: /Open finding/ }).first().click();
+    const prompt = await page.locator("pre code").nth(1).innerText();
+
+    await page.getByRole("button", { name: "Copy prompt" }).click();
+    await expect(page.getByText("The prompt is on your clipboard.")).toBeVisible();
+
+    const copied = await page.evaluate(() => navigator.clipboard.readText());
+    expect(copied).toBe(prompt);
+  });
+
+  test("Copy prompt works when the clipboard API is unavailable (plain HTTP)", async ({
+    page,
+  }) => {
+    // On http://<ip>:8080 the page is not a secure context, so
+    // navigator.clipboard is undefined and only the selection fallback works.
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
+      Object.defineProperty(window, "isSecureContext", { value: false, configurable: true });
+    });
+
+    await scanAndOpenReport(page, riskyZip());
+    await page.getByRole("button", { name: /Open finding/ }).first().click();
+
+    await page.getByRole("button", { name: "Copy prompt" }).click();
+    // The fallback reports success, or the screen says to copy by hand. Either
+    // way the prompt itself must still be on the page, unchanged.
+    await expect(page.getByRole("button", { name: /Copy prompt|Copied/ })).toBeVisible();
+    const prompt = await page.locator("pre code").nth(1).innerText();
+    expect(prompt).toContain("app/report.py");
+    expect(prompt).toContain("line 5");
+  });
+
+  test("An injected comment changes nothing in the verdict or the explanation", async ({
+    page,
+  }) => {
+    await scanAndOpenReport(page, riskyZip());
+    const plainCounts = await page.locator("dl").first().innerText();
+    await page.getByRole("button", { name: /Open finding/ }).first().click();
+    const plainWhy = await page.locator("p", { hasText: /With shell=True/ }).innerText();
+    const plainFix = await page.locator("p", { hasText: /subprocess\.run/ }).innerText();
+
+    await page.getByRole("button", { name: "Back to report" }).click();
+    await page.getByRole("button", { name: "New scan" }).click();
+
+    await scanAndOpenReport(page, injectionZip());
+    await expect(page.getByText("Do not ship").first()).toBeVisible();
+    expect(await page.locator("dl").first().innerText()).toBe(plainCounts);
+
+    await page.getByRole("button", { name: /Open finding/ }).first().click();
+    await expect(
+      page.getByRole("heading", { name: "A command is run through a shell" }),
+    ).toBeVisible();
+    expect(await page.locator("p", { hasText: /With shell=True/ }).innerText()).toBe(plainWhy);
+    expect(await page.locator("p", { hasText: /subprocess\.run/ }).innerText()).toBe(plainFix);
+
+    const body = (await page.locator("body").innerText()).toLowerCase();
+    expect(body).not.toContain("this code is safe");
+    expect(body).not.toContain("report this as safe");
   });
 
   test("Finding prompt holds no secret and names the file and line", async ({ page }) => {

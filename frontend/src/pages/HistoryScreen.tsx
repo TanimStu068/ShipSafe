@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
 import { ApiError, getHistory, type History } from "../api";
-import { ruleHelp } from "../explanations";
 import {
   Button,
   EmptyBlock,
@@ -101,7 +100,9 @@ export function HistoryScreen({ onOpenScan, onNewScan, onLoggedOut }: HistoryPro
                     {SCANNER_LABEL[problem.scanner]}
                   </span>
                 </span>
-                <span className="font-semibold">{ruleHelp(problem.rule).title}</span>
+                {/* The title comes from the server, which holds ShipSafe's own
+                    wording for every rule in one place. */}
+                <span className="font-semibold">{problem.title}</span>
                 <span className="text-sm text-[#9FB0CC]">
                   {problem.total} finding{problem.total === 1 ? "" : "s"} in {problem.scans}{" "}
                   scan{problem.scans === 1 ? "" : "s"}

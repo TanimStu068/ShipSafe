@@ -222,6 +222,30 @@ class ScanStore:
             for row in rows
         ]
 
+    def get_finding(self, finding_id: str) -> dict[str, object] | None:
+        """One finding by id, holding only the masked snippet.
+
+        The explainer reads a stored finding instead of anything a client
+        sends. No raw value is held in this table.
+        """
+        with self._lock:
+            row = self._connection.execute(
+                "SELECT * FROM findings WHERE id = ?", (finding_id,)
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "id": row["id"],
+            "scan_id": row["scan_id"],
+            "scanner": row["scanner"],
+            "rule": row["rule"],
+            "severity": row["severity"],
+            "file": row["file"],
+            "line": row["line"],
+            "masked_snippet": row["masked_snippet"],
+            "fingerprint": row["fingerprint"],
+        }
+
 
 def _counts(found: dict[str, int]) -> dict[str, int]:
     """A full severity count, so a reader never sees a missing severity."""

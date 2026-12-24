@@ -1,6 +1,14 @@
-import { useMemo, useState } from "react";
-import type { Finding } from "../api";
-import { ruleHelp, snippetCode, snippetDetail } from "../explanations";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  ApiError,
+  explainFinding,
+  getLanguages,
+  type Explanation,
+  type Finding,
+  type Language,
+} from "../api";
+import { copyText } from "../clipboard";
+import { snippetCode, snippetDetail } from "../snippet";
 import {
   Button,
   CodeText,
@@ -18,23 +26,107 @@ type FindingProps = {
   scanId: string;
   findingId: string;
   onBack: () => void;
+  onLoggedOut: () => void;
+};
+
+const LANGUAGES: Language[] = ["en", "bn"];
+
+const LANGUAGE_LABEL: Record<Language, string> = {
+  en: "English",
+  bn: "বাংলা",
 };
 
 /**
  * The Finding screen: file and line, the masked snippet, why it matters, how
  * to fix it, and a prompt to copy for a coding agent.
  *
- * The explanation text is ShipSafe's own, from a table keyed by rule name. The
- * snippet is shown as plain text and is never treated as an instruction.
+ * The snippet is shown as plain text and is never treated as an instruction.
+ * The explanation is asked for from the server, which uses a model when one is
+ * configured and ShipSafe's own built-in text otherwise. Either way the words
+ * are ShipSafe's choice, not the scanned project's.
  */
-export function FindingScreen({ scanId, findingId, onBack }: FindingProps) {
+export function FindingScreen({
+  scanId,
+  findingId,
+  onBack,
+  onLoggedOut,
+}: FindingProps) {
   const { report, error, loading, retry } = useScanReport(scanId);
+  const [language, setLanguage] = useState<Language>("en");
+  const [explanation, setExplanation] = useState<Explanation | null>(null);
+  const [explaining, setExplaining] = useState(true);
+  const [explainError, setExplainError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [modelName, setModelName] = useState("");
   const [copied, setCopied] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
+  const copyTimer = useRef<number | undefined>(undefined);
 
-  const finding = useMemo(
-    () => report?.findings.find((item) => item.id === findingId) ?? null,
-    [report, findingId],
+  const finding = report?.findings.find((item) => item.id === findingId) ?? null;
+
+  useEffect(() => {
+    let cancelled = false;
+    getLanguages()
+      .then((value) => {
+        if (!cancelled) setModelName(value.ai_configured ? value.model : "");
+      })
+      .catch(() => {
+        // Only the model name is missing; the language switch still works.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    setExplaining(true);
+    setExplainError(null);
+    explainFinding(findingId, language)
+      .then((value) => {
+        if (cancelled) return;
+        setExplanation(value);
+        setExplaining(false);
+      })
+      .catch((cause: unknown) => {
+        if (cancelled) return;
+        if (cause instanceof ApiError && cause.status === 401) {
+          onLoggedOut();
+          return;
+        }
+        // No text is invented here. The built-in wording lives on the server,
+        // so a failed request is shown as a failure with a retry rather than
+        // quietly falling back to English.
+        setExplanation(null);
+        setExplainError(
+          cause instanceof ApiError
+            ? cause.message
+            : "The explanation could not be loaded.",
+        );
+        setExplaining(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [findingId, language, attempt, onLoggedOut]);
+
+  useEffect(
+    () => () => {
+      if (copyTimer.current !== undefined) window.clearTimeout(copyTimer.current);
+    },
+    [],
   );
+
+  const copyPrompt = useCallback(async (prompt: string) => {
+    const ok = await copyText(prompt);
+    setCopied(ok);
+    setCopyFailed(!ok);
+    if (copyTimer.current !== undefined) window.clearTimeout(copyTimer.current);
+    copyTimer.current = window.setTimeout(() => {
+      setCopied(false);
+      setCopyFailed(false);
+    }, 2500);
+  }, []);
 
   if (loading) return <LoadingBlock label="Loading the finding…" />;
   if (error) {
@@ -61,22 +153,9 @@ export function FindingScreen({ scanId, findingId, onBack }: FindingProps) {
     );
   }
 
-  const help = ruleHelp(finding.rule);
   const code = snippetCode(finding.masked_snippet);
   const detail = snippetDetail(finding.masked_snippet);
-  const prompt = buildPrompt(finding, help.fix);
-
-  async function copyPrompt() {
-    try {
-      await navigator.clipboard.writeText(prompt);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 2500);
-    } catch {
-      // Clipboard access needs a secure context. On plain HTTP the text below
-      // stays selectable, so the prompt can still be copied by hand.
-      setCopied(false);
-    }
-  }
+  const prompt = buildPrompt(finding, explanation?.fix ?? null);
 
   return (
     <div className="flex flex-col gap-6">
@@ -85,7 +164,7 @@ export function FindingScreen({ scanId, findingId, onBack }: FindingProps) {
           <SeverityBadge severity={finding.severity} />
           <ScannerBadge scanner={finding.scanner} />
         </div>
-        <Heading level={1}>{help.title}</Heading>
+        <Heading level={1}>{explanation?.title ?? finding.rule}</Heading>
         <p className="font-mono text-sm break-all text-[#9FB0CC]">
           {finding.file} · line {finding.line}
         </p>
@@ -102,14 +181,58 @@ export function FindingScreen({ scanId, findingId, onBack }: FindingProps) {
         </p>
       </Panel>
 
-      <Panel className="flex flex-col gap-3">
-        <Heading level={2}>Why it matters</Heading>
-        <p>{help.why}</p>
+      <Panel className="flex flex-col gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <Heading level={2}>Why it matters</Heading>
+          <div
+            role="group"
+            aria-label="Explanation language"
+            className="flex flex-wrap gap-2"
+          >
+            {LANGUAGES.map((code) => (
+              <Button
+                key={code}
+                variant={language === code ? "primary" : "quiet"}
+                onClick={() => setLanguage(code)}
+              >
+                {LANGUAGE_LABEL[code]}
+              </Button>
+            ))}
+          </div>
+        </div>
+
+        {explaining ? (
+          <p role="status" aria-live="polite" className="text-[#9FB0CC]">
+            Loading the explanation…
+          </p>
+        ) : explainError ? (
+          <div role="alert" className="flex flex-col items-start gap-3">
+            <p className="text-[#F0616D]">The explanation could not be loaded.</p>
+            <p className="text-sm text-[#9FB0CC]">{explainError}</p>
+            <Button onClick={() => setAttempt((value) => value + 1)}>Try again</Button>
+          </div>
+        ) : (
+          <>
+            <p>{explanation?.why}</p>
+            <p className="text-sm text-[#9FB0CC]">{sourceNote(explanation, modelName)}</p>
+          </>
+        )}
       </Panel>
 
       <Panel className="flex flex-col gap-3">
         <Heading level={2}>How to fix it</Heading>
-        <p>{help.fix}</p>
+        {explaining ? (
+          <p role="status" aria-live="polite" className="text-[#9FB0CC]">
+            Loading the suggested fix…
+          </p>
+        ) : explainError ? (
+          <p className="text-[#9FB0CC]">
+            The suggested fix could not be loaded, so it is left out of the
+            prompt below.
+          </p>
+        ) : (
+          <p>{explanation?.fix}</p>
+        )}
       </Panel>
 
       <Panel className="flex flex-col gap-3">
@@ -120,13 +243,15 @@ export function FindingScreen({ scanId, findingId, onBack }: FindingProps) {
         </p>
         <CodeText>{prompt}</CodeText>
         <div className="flex flex-wrap items-center gap-3">
-          <Button onClick={() => void copyPrompt()}>
+          <Button onClick={() => void copyPrompt(prompt)}>
             {copied ? "Copied" : "Copy prompt"}
           </Button>
           <span aria-live="polite" className="text-sm text-[#9FB0CC]">
             {copied
               ? "The prompt is on your clipboard."
-              : "If the button does nothing, select the text above and copy it."}
+              : copyFailed
+                ? "The browser refused to copy, so select the text above and copy it."
+                : "Works on plain HTTP as well as HTTPS."}
           </span>
         </div>
       </Panel>
@@ -140,9 +265,16 @@ export function FindingScreen({ scanId, findingId, onBack }: FindingProps) {
   );
 }
 
-function buildPrompt(finding: Finding, fix: string): string {
+function sourceNote(explanation: Explanation | null, modelName: string): string {
+  if (explanation?.source === "ai") {
+    return `Written by the model ${modelName || "you configured"}. It explains this finding only; it does not decide the verdict.`;
+  }
+  return "ShipSafe's own built-in text. It does not decide the verdict; the rules do.";
+}
+
+function buildPrompt(finding: Finding, fix: string | null): string {
   const code = snippetCode(finding.masked_snippet);
-  return [
+  const lines = [
     `Fix this finding in ${finding.file} at line ${finding.line}.`,
     "",
     `Rule: ${finding.rule}`,
@@ -151,9 +283,13 @@ function buildPrompt(finding: Finding, fix: string): string {
     "The line as ShipSafe saw it (any secret is masked):",
     code,
     "",
-    `Suggested change: ${fix}`,
-    "",
+  ];
+  if (fix) {
+    lines.push(`Suggested change: ${fix}`, "");
+  }
+  lines.push(
     "Change only what is needed for this finding. Do not add new dependencies.",
     "Do not print or write any secret. Show me the diff when you are done.",
-  ].join("\n");
+  );
+  return lines.join("\n");
 }

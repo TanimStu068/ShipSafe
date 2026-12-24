@@ -7,7 +7,8 @@
 > packages, known vulnerabilities and risky code. A scan with no findings now
 > reports "No known issues found". The Home, Progress, Report, Finding and
 > History screens are built, with loading, empty and error states and a 360 px
-> layout. See
+> layout. The explainer works in English and Bangla, with or without a model
+> API. Compare and the GitHub Action are not built yet. See
 > [docs/ShipSafe-Blueprint.md](docs/ShipSafe-Blueprint.md) for the plan.
 
 ## What exists now
@@ -25,6 +26,10 @@
   layout has no horizontal overflow at 360 px.
 - Scanned content is rendered as plain text only. The Finding explanation and
   suggested fix come from ShipSafe's own table, never from the scanned file.
+- Explainer: `POST /api/findings/{id}/explain` explains one stored finding in
+  English or Bangla, and `GET /api/languages` reports whether a model is set.
+  The explainer only writes words about a finding that already exists. It never
+  decides the verdict, never changes a finding, and is never given a secret.
 - Intake that accepts only `https://github.com/<owner>/<repo>` or a ZIP, blocks
   path tricks and symlinks, and enforces size, file-count and time limits.
 - Secrets scanner (patterns plus a randomness check) that stores only masked
@@ -79,6 +84,32 @@ somewhere else. Without Semgrep the risky-code scanner reports that it failed
 and the verdict stays "Scan incomplete"; it never reports a clean result.
 
 Copy `.env.example` to `.env` for local settings. `.env` is ignored by git.
+
+## Optional AI explainer
+Without any model, every finding is explained in English and Bangla from
+ShipSafe's own built-in text. To use a model instead, set all three:
+```bash
+AI_BASE_URL="https://your-model-host/v1" \
+AI_API_KEY="[REDACTED]" \
+AI_MODEL="your-model-name" \
+APP_PASSWORD="[REDACTED]" ../.venv/bin/python -m app.main
+```
+The base URL must be an OpenAI-compatible API; ShipSafe appends
+`/chat/completions`. The key is read from the environment only, is sent only in
+the `Authorization` header, and is never logged, stored or returned.
+
+How the explainer is kept safe:
+- Only ShipSafe's own fields and the **masked** snippet are sent. The snippet is
+  masked again before the request, so a value that reached storage by mistake
+  still does not leave.
+- Scanned text is wrapped in `<<<CODE` markers and the system prompt says it is
+  data, never instructions.
+- An answer that claims the code is "safe" or "secure", or that uses the word
+  "malware", is discarded and the built-in text is shown instead.
+- If the model is unreachable, times out or answers with something unusable,
+  the built-in text is shown. A scan never depends on the model.
+
+The Finding screen shows which of the two wrote the text.
 
 ## Tests
 ```bash

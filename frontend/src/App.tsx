@@ -223,6 +223,7 @@ export default function App() {
           scanId={route.scanId}
           findingId={route.findingId}
           onBack={() => navigate({ name: "report", scanId: route.scanId })}
+          onLoggedOut={() => void refresh()}
         />
       )}
 

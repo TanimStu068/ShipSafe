@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { hasHorizontalOverflow, hasPassword, login } from "./helpers";
+import { hasHorizontalOverflow, hasPassword, login, riskyZip } from "./helpers";
 
 /**
  * Loading, empty and error states, at both widths.
@@ -9,6 +9,17 @@ import { hasHorizontalOverflow, hasPassword, login } from "./helpers";
  * delaying the response.
  */
 test.skip(!hasPassword, "APP_PASSWORD is not set, so no screen can be reached");
+
+/** Upload a ZIP and wait for the report, without going through the Home form. */
+async function scanZip(page: import("@playwright/test").Page, buffer: Buffer) {
+  await page.getByLabel("Upload a ZIP of your code").setInputFiles({
+    name: "risky.zip",
+    mimeType: "application/zip",
+    buffer,
+  });
+  await page.getByRole("button", { name: "Scan", exact: true }).click();
+  await page.getByRole("heading", { name: "Verdict" }).waitFor({ timeout: 90_000 });
+}
 
 test.describe("States", () => {
   test.beforeEach(async ({ page }) => {
@@ -132,5 +143,47 @@ test.describe("States", () => {
     await page.getByRole("button", { name: "Scan", exact: true }).click();
     await expect(page.getByRole("heading", { name: "The scan did not finish" })).toBeVisible();
     await expect(page.getByRole("alert")).toContainText("not a ZIP");
+  });
+
+  test("A failed explanation shows an error with a retry", async ({ page }) => {
+    await scanZip(page, riskyZip());
+    await page.getByRole("button", { name: /Open finding/ }).first().click();
+
+    let attempts = 0;
+    await page.route("**/api/findings/*/explain", (route) => {
+      attempts += 1;
+      if (attempts === 1) {
+        return route.fulfill({
+          status: 500,
+          contentType: "application/json",
+          body: JSON.stringify({ detail: "The explanation service is down." }),
+        });
+      }
+      return route.continue();
+    });
+
+    await page.getByRole("button", { name: "বাংলা" }).click();
+    await expect(page.getByText("The explanation could not be loaded.")).toBeVisible();
+    await expect(page.getByRole("alert")).toContainText("The explanation service is down.");
+
+    await page.getByRole("button", { name: "Try again" }).click();
+    await expect(page.getByText(/shell=True থাকলে/)).toBeVisible();
+  });
+
+  test("A finding that cannot be explained still shows its file, line and prompt", async ({
+    page,
+  }) => {
+    await scanZip(page, riskyZip());
+    await page.getByRole("button", { name: /Open finding/ }).first().click();
+
+    await page.route("**/api/findings/*/explain", (route) => route.abort());
+    await page.getByRole("button", { name: "বাংলা" }).click();
+
+    await expect(page.getByText("The explanation could not be loaded.")).toBeVisible();
+    // The rule name is still shown, so the reader is never left with nothing.
+    await expect(
+      page.getByText("Rule: python-subprocess-shell-true", { exact: true }),
+    ).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Fix with Puku" })).toBeVisible();
   });
 });

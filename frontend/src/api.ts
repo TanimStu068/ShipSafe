@@ -53,6 +53,8 @@ export type HistoryEntry = {
 
 export type CommonProblem = {
   rule: string;
+  /** ShipSafe's own plain-language title for the rule, from the server. */
+  title: string;
   scanner: ScannerName;
   severity: Severity;
   total: number;
@@ -65,6 +67,23 @@ export type History = {
 };
 
 export type JobState = "waiting" | "running" | "ok" | "failed";
+
+export type Language = "en" | "bn";
+
+export type Explanation = {
+  title: string;
+  why: string;
+  fix: string;
+  /** "ai" when a model wrote it, "builtin" when ShipSafe's own text was used. */
+  source: "ai" | "builtin";
+  language: Language;
+};
+
+export type Languages = {
+  languages: Language[];
+  ai_configured: boolean;
+  model: string;
+};
 
 export type ScanJob = {
   job_id: string;
@@ -174,4 +193,22 @@ export function getScan(scanId: string): Promise<ScanReport> {
 
 export function getHistory(): Promise<History> {
   return request<History>("/api/history");
+}
+
+/**
+ * Explain one stored finding. Only the language is sent; the finding itself is
+ * read on the server, so a client cannot supply its own text to explain.
+ */
+export function explainFinding(
+  findingId: string,
+  language: Language,
+): Promise<Explanation> {
+  return request<Explanation>(`/api/findings/${encodeURIComponent(findingId)}/explain`, {
+    method: "POST",
+    body: JSON.stringify({ language }),
+  });
+}
+
+export function getLanguages(): Promise<Languages> {
+  return request<Languages>("/api/languages");
 }

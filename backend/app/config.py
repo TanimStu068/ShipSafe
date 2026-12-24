@@ -21,6 +21,12 @@ LOGIN_MAX_FAILURES = 5
 MAX_ACTIVE_SESSIONS = 200
 TEST_DB_ENV_NAME = "SHIPSAFE_DB"
 
+# Optional AI explainer (blueprint section 5). All three must be set for the
+# explainer to be used; without them ShipSafe shows its own built-in text.
+AI_BASE_URL_ENV = "AI_BASE_URL"
+AI_API_KEY_ENV = "AI_API_KEY"
+AI_MODEL_ENV = "AI_MODEL"
+
 # Intake limits (blueprint section 8: "Limit size, file count and time").
 # The blueprint gives no numbers, so these are ShipSafe's own defaults and are
 # reported in docs/PUKU_FIELD_REPORT.md as a blueprint gap.
@@ -46,6 +52,28 @@ class Settings:
         return bool(self.app_password)
 
 
+@dataclass(frozen=True)
+class AiSettings:
+    """Where the optional explainer model lives. Read from the environment only.
+
+    No value here is ever read from a scanned project, and the key is never
+    logged or returned to a client.
+    """
+
+    base_url: str
+    api_key: str
+    model: str
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.base_url and self.api_key and self.model)
+
+    @property
+    def chat_url(self) -> str:
+        """The OpenAI-compatible chat completions endpoint for ``base_url``."""
+        return f"{self.base_url.rstrip('/')}/chat/completions"
+
+
 def database_path() -> Path:
     """SQLite file location. ``*.db`` is ignored by git."""
     configured = os.environ.get("SHIPSAFE_DB")
@@ -64,4 +92,13 @@ def load_settings() -> Settings:
         app_password=os.environ.get("APP_PASSWORD", ""),
         host=os.environ.get("APP_HOST", "0.0.0.0"),
         port=int(os.environ.get("APP_PORT", "8080")),
+    )
+
+
+def load_ai_settings() -> AiSettings:
+    """Read the explainer settings from the environment on every call."""
+    return AiSettings(
+        base_url=os.environ.get(AI_BASE_URL_ENV, "").strip(),
+        api_key=os.environ.get(AI_API_KEY_ENV, "").strip(),
+        model=os.environ.get(AI_MODEL_ENV, "").strip(),
     )
