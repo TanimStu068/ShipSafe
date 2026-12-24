@@ -15,9 +15,14 @@ __pycache__/
 
 # Build output
 dist/
+build/
+*.egg-info/
 
 # Local database
 *.db
+
+# Report written by `shipsafe scan --output`
+shipsafe-report.json
 
 # Generated demo app (fake secrets must never be committed)
 demo-app/

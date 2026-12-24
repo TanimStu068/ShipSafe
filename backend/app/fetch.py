@@ -182,6 +182,21 @@ def _clone(clone_url: str, destination: Path) -> None:
         )
 
 
+def load_from_folder(path: str | Path) -> SourceTree:
+    """Read a folder on this machine, with the same limits as a clone.
+
+    The walk never follows a symbolic link, never opens an ignored folder and
+    never reads a file above the size limit, so a folder scan cannot reach
+    outside the folder it was given. Nothing in the folder is executed.
+    """
+    root = Path(path)
+    if not root.exists():
+        raise IntakeError("not_found", "That folder does not exist.")
+    if not root.is_dir():
+        raise IntakeError("not_a_folder", "That path is not a folder.")
+    return _read_directory(root.resolve(), source=f"folder:{root}")
+
+
 def load_from_zip(data: bytes) -> SourceTree:
     """Read an uploaded ZIP in memory without extracting it."""
     if len(data) > MAX_UPLOAD_BYTES:

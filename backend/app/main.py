@@ -30,6 +30,7 @@ from .config import (
     FRONTEND_DIST,
     MAX_UPLOAD_BYTES,
     SESSION_COOKIE_NAME,
+    VERSION,
     database_path,
     load_ai_settings,
     load_settings,
@@ -64,7 +65,7 @@ class ExplainRequest(BaseModel):
 def create_app() -> FastAPI:
     app = FastAPI(
         title="ShipSafe",
-        version="0.1.0",
+        version=VERSION,
         docs_url=None,
         redoc_url=None,
         openapi_url=None,

@@ -789,3 +789,156 @@ try the feature, fix failures, add to this report, commit and push to
   timeline of comparisons.
 - The GitHub Action is still not built.
 
+
+---
+
+## Task 8 - CLI and GitHub Action (prompt 8)
+
+**Model:** Claude Opus 4.8
+
+**What was asked**
+Add a command `shipsafe scan <folder>` using the same scanners, with a JSON
+report and exit codes 0 (no high findings), 1 (high findings), 2 (incomplete).
+Add an example GitHub Action with least permissions. Run the tests, try the
+feature, fix failures, add to this report, commit and push to `origin main`.
+
+**What was built**
+- `backend/app/cli.py` - the command. `shipsafe scan <folder>` reads the folder
+  through the same intake limits a clone uses, runs the same four scanners, and
+  prints one JSON document on stdout. Everything about the run itself goes to
+  stderr, so stdout stays parseable.
+- `backend/app/fetch.py` - `load_from_folder()`, which reuses `_read_directory`,
+  so a folder scan has the same limits: no symbolic links followed, ignored
+  folders never opened, per-file and total size caps, file-count cap.
+- `backend/app/config.py` - one `VERSION` constant, now used by both the server
+  and the command.
+- `pyproject.toml` - the package definition and the `shipsafe` entry point.
+  ShipSafe's Semgrep rules travel with the package.
+- `.github/workflows/shipsafe.yml` - an example Action.
+- `backend/tests/test_cli.py` (27 tests) and `backend/tests/test_workflow.py`
+  (8 tests).
+- `README.md` sections "Command line" and "GitHub Action"; `.gitignore` now
+  ignores `shipsafe-report.json`.
+
+**Exit codes**
+
+| Code | Meaning |
+|---|---|
+| 0 | No critical or high finding, and every check finished |
+| 1 | At least one critical or high finding |
+| 2 | Incomplete: a scanner failed, files were skipped, or the folder could not be read |
+| 3 | The command could not be run (bad arguments) |
+
+A critical or high finding outranks an incomplete scan, as the verdict rules do,
+so a scanner that failed cannot hide a problem that blocks shipping. Code 3 was
+added because argparse exits with 2 on a usage error, which would otherwise be
+read as an incomplete scan.
+
+**What worked**
+- `cd backend && ../.venv/bin/python -m pytest -q` -> 521 passed, 1 warning
+  (the same Starlette `anyio` deprecation), exit 0. That is 35 more than the 486
+  of Task 7.
+- `.venv/bin/semgrep --test --metrics=off --config backend/app/rules
+  backend/tests/risky_code` -> 15/15, all tests passed.
+- The command was installed into five throwaway virtualenvs and run for real:
+  - A clean folder -> exit 0, `No known issues found`.
+  - A folder with `shell=True` -> exit 1, `Do not ship`, one high finding.
+  - A folder with an unparseable JavaScript file -> exit 2, `Scan incomplete`,
+    `risky_code: failed`, two notes explaining what was not checked.
+  - A folder with a symlink and a `node_modules` directory -> exit 2,
+    `skipped_files: 2`, and nothing from `node_modules` was read.
+  - A missing folder -> exit 2, `Scan incomplete`, note "That folder does not
+    exist." A path that is a file -> exit 2, "That path is not a folder."
+  - No folder argument and an unknown command -> exit 3.
+  - A folder with a fake AWS key -> exit 1, `aws-access-key-id`, masked snippet
+    `AWS_KEY = "[REDACTED]"`. The key was absent from stdout, from the
+    `--output` file and from stderr, and the two outputs were byte-identical.
+  - `python3 scripts/make_demo.py` output -> exit 1, `Do not ship`, 10 high and
+    6 medium findings, the same set the web app reports, with no raw secret in
+    the report.
+  - Without Semgrep on `PATH` and no `SEMGREP_BIN` -> exit 2 with "The
+    risky-code scanner could not run", never 0.
+- The command was run over the repository itself: exit 1, 2 critical, 138 high
+  and 32 medium findings. The npm registry was unreachable from that sandbox, so
+  `packages` failed and the report said so, while the exit code stayed 1 because
+  high findings exist.
+- Installed with only `pip install .` and no dependencies at all, the command
+  still runs: its import graph is standard library only.
+- The workflow's install steps, scan step and summary script were each run
+  locally in a fresh virtualenv. The summary script was extracted from the YAML
+  and executed against a real report.
+- The workflow checks were shown to fail on a mutated copy: changing
+  `contents: read` to `contents: write` produces `[('contents', 'write')]`, and
+  an unpinned `actions/checkout@v7` is detected.
+
+**Errors**
+1. The first version of the workflow installed `.[semgrep]`, which cannot be
+   resolved: Semgrep 1.190.0 depends on `mcp`, which needs `pydantic>=2.11`,
+   while ShipSafe pins `pydantic==2.10.4` for FastAPI 0.115.6.
+   `ResolutionImpossible`, exit 1.
+2. `test_the_help_text_states_the_exit_codes` failed. The exit codes were in the
+   subparser's `description`, and argparse wrapped them across lines, so the
+   expected strings were not found.
+3. Two tests failed with `TypeError: _offline_scanners() got an unexpected
+   keyword argument 'npm'` after `scan_folder` gained injectable registry
+   clients and the tests replaced `run_scanners` with a stand-in.
+4. `test_the_workflow_grants_only_read_access` failed with "concurrency must be
+   read". The regular expression that read the `permissions:` block ran past it
+   and treated the next key as a permission.
+
+**Fixes**
+1. Removed the `semgrep` extra from `pyproject.toml` and changed the workflow to
+   the two-step install the README already documents: `pip install .`, then
+   `pip install -r backend/requirements-semgrep.txt`. Verified in a fresh
+   virtualenv that both steps exit 0, that `shipsafe scan` works afterwards, and
+   that the server still builds.
+2. Moved the exit codes into an `epilog` with
+   `RawDescriptionHelpFormatter`, so they print one per line.
+3. Gave the stand-in the same signature as `run_scanners` and documented that it
+   ignores the registry arguments.
+4. Replaced the regular expression with an indentation walk that stops at the
+   end of the block. Verified it returns `[('contents', 'read'), ('contents',
+   'read')]` on the real file.
+
+**Retries**
+- `tests/test_cli.py` was run 3 times: 1 failed, then 27 passed twice.
+- `tests/test_workflow.py` was run 2 times: 1 failed, then 8 passed.
+- The full suite was run 4 times: 513 passed, then 521 passed three times.
+- The install was retried in 6 throwaway virtualenvs: the combined
+  `.[semgrep]` install twice (exit 1 both times), then the two-step install four
+  times, all exit 0.
+
+**Tests**
+- `tests/test_cli.py`: each exit code, including a high finding outranking an
+  incomplete scan and the usage code differing from the incomplete code; the
+  report's verdict, counts, worst-first ordering and per-scanner states; a
+  finding carrying only the masked snippet; a refused folder being incomplete
+  and never clean; real folders for a secret, a clean file, an unparseable file,
+  a symlink, an ignored folder and a file that must not be executed; stdout
+  JSON and the `--output` file; and the help text listing the four exit codes.
+  Registry calls use recorded responses, so nothing touches the network.
+- `tests/test_workflow.py`: the workflow exists; every permission is `read`; no
+  broad permission is requested; every action is pinned to a 40-character commit
+  SHA; the checkout does not persist credentials; the scan step fails on a high
+  finding and on an incomplete scan; the report reaches the job summary; and the
+  workflow never installs the scanned project's packages.
+
+**Not done, or worth knowing**
+- The example Action was verified by running its install, scan and summary steps
+  locally and by reading the YAML. It has not run on GitHub's runners, so the
+  pinned action SHAs were read from the upstream tag list rather than observed
+  in a real run. If a SHA is wrong, the workflow fails on the `uses:` line.
+- The workflow scans the whole repository and does not fail on medium or low
+  findings. A project that wants to block on those must change the step.
+- A folder scan reads the folder it was given. It follows no symbolic link and
+  opens no ignored folder, but a hard link or a mount inside the folder is read
+  like any other file.
+- `shipsafe scan` does not store anything and does not use the SQLite database,
+  so its results do not appear in History and cannot be compared with a web
+  scan. Comparison needs two stored scans.
+- There is no `--format` option and no SARIF output; the report is JSON only.
+- The command has no configuration file. Everything is arguments or environment.
+- The dependency pins are still the server's. A user who only wants the command
+  installs the server's dependencies too, because they are listed in
+  `pyproject.toml`. Splitting them is not done.
+

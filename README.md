@@ -8,8 +8,11 @@
 > reports "No known issues found". The Home, Progress, Report, Finding,
 > History and Compare screens are built, with loading, empty and error states
 > and a 360 px layout. The explainer works in English and Bangla, with or
-> without a model API. Rescan and comparison are built. The GitHub Action is
-> not. See [docs/ShipSafe-Blueprint.md](docs/ShipSafe-Blueprint.md) for the plan.
+> without a model API. Rescan and comparison are built. `shipsafe scan <folder>`
+> runs the same four scanners from a terminal, and
+> `.github/workflows/shipsafe.yml` is an example GitHub Action with least
+> permissions. See [docs/ShipSafe-Blueprint.md](docs/ShipSafe-Blueprint.md)
+> for the plan.
 
 ## What exists now
 - FastAPI backend with `GET /api/health`, `POST /api/login`, `POST /api/logout`,
@@ -65,6 +68,11 @@
   scanner states and the final scan ID only, never scanned source.
 - `GET /api/history` also returns severity counts, per-rule counts and
   `most_common_problems`.
+- `shipsafe scan <folder>`, a command that runs the same four scanners over a
+  folder on this machine and prints a JSON report on stdout. See "Command line"
+  below.
+- `.github/workflows/shipsafe.yml`, an example GitHub Action that runs the
+  command on every push and pull request with `permissions: contents: read`.
 - `scripts/make_demo.py`, which generates a deliberately flawed app in
   `demo-app/` (ignored by git) without installing or running anything.
 
@@ -93,6 +101,61 @@ somewhere else. Without Semgrep the risky-code scanner reports that it failed
 and the verdict stays "Scan incomplete"; it never reports a clean result.
 
 Copy `.env.example` to `.env` for local settings. `.env` is ignored by git.
+
+## Command line
+`shipsafe scan <folder>` runs the same four scanners over a folder on this
+machine. It reads the code; it never runs it and never installs its packages,
+and it never uses the folder's own configuration or rule files.
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install .                          # the command
+.venv/bin/python -m pip install -r backend/requirements-semgrep.txt   # risky-code rules
+.venv/bin/shipsafe scan . --output shipsafe-report.json
+```
+
+The report goes to stdout as one JSON document, so it pipes into `jq`.
+Everything ShipSafe says about the run itself - a scanner that could not
+start, a folder that was refused - goes to stderr, so stdout stays parseable.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | No critical or high finding, and every check finished |
+| 1 | At least one critical or high finding |
+| 2 | The scan is incomplete: a scanner failed, files were skipped, or the folder could not be read |
+| 3 | The command could not be run (bad arguments) |
+
+A critical or high finding outranks an incomplete scan, exactly as the verdict
+rules do, so a scanner that failed cannot hide a problem that blocks shipping.
+A folder that could not be read is incomplete, never clean. Medium and low
+findings alone still exit 0; read the counts in the report for them.
+
+The report holds the verdict, the exit code, severity counts, every scanner's
+state, skipped-file count, notes and the findings worst first. Each finding
+carries the **masked** snippet only, so no secret value reaches the terminal,
+the file or a CI log. Findings use the same rules and fingerprints as the web
+app, so a finding found by both is the same finding.
+
+The command imports no third-party package, so it works with only `pip install .`.
+Without Semgrep the risky-code scanner reports that it failed, and the exit code
+is 2, never 0.
+
+## GitHub Action
+`.github/workflows/shipsafe.yml` runs the command on every push to `main`, every
+pull request and on demand.
+
+- `permissions: contents: read` at workflow and job level. Nothing is granted
+  write access, so a compromised step cannot push, tag or comment.
+- Every action is pinned to a commit SHA, not a movable tag.
+- `persist-credentials: false`, so the checkout token is not left in the
+  repository's git config.
+- The scan step fails on exit 1 and on exit 2, so an incomplete scan never
+  passes.
+- The report is summarised into the job summary, which needs no extra
+  permission. The JSON is uploaded as an artifact only when the job fails.
+
+Copy the file into your own repository and adjust the install step if you keep
+ShipSafe elsewhere. It installs nothing from the scanned project.
 
 ## Optional AI explainer
 Without any model, every finding is explained in English and Bangla from
@@ -141,6 +204,11 @@ The suite runs at 360 px (phone) and 1280 px (desktop) and covers login,
 URL and ZIP submission, progress, report, finding detail, copy prompt, history,
 compare, rescan, loading, empty and error states, reload and logout.
 
+`tests/test_cli.py` covers the command's exit codes, the JSON report, masking
+and the refusal cases. `tests/test_workflow.py` checks that the example Action
+asks only for read access, pins every action to a commit SHA and does not keep
+the checkout token.
+
 Every rule has a vulnerable and a safe example in `backend/tests/risky_code/`,
 so a rule that starts matching ordinary code fails the suite:
 ```bash
@@ -156,11 +224,16 @@ Scan `demo.zip` from the Home screen. The report reads "Do not ship" with five
 secret findings, two packages not found on the public registry, six advisories
 for `requests==2.31.0` and three risky-code findings.
 
-The same scan from the command line:
+The same scan through the API:
 ```bash
 curl -c cookies.txt -X POST http://127.0.0.1:8080/api/login \
   -H 'Content-Type: application/json' -d '{"password":"<APP_PASSWORD>"}'
 curl -b cookies.txt -X POST http://127.0.0.1:8080/api/scans -F 'upload=@demo.zip'
+```
+
+The same scan from the command line, which needs no server:
+```bash
+.venv/bin/shipsafe scan demo-app | jq '.verdict, .counts'
 ```
 
 ## Comparison

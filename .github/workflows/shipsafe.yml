@@ -1,0 +1,120 @@
+name: ShipSafe
+
+# Runs ShipSafe's own four scanners over the checked-out code.
+# ShipSafe reads the code. It never runs it and never installs its packages.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# Least permissions: this job only needs to read the repository. No write
+# permission is granted anywhere, so a compromised step cannot push, cannot
+# change a release and cannot write a comment on the pull request.
+permissions:
+  contents: read
+
+concurrency:
+  group: shipsafe-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The scan never needs a token afterwards, so it is not left in the
+          # checkout's git config where a later step could read it.
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install ShipSafe
+        # Two steps on purpose. Semgrep brings its own starlette, pydantic and
+        # mcp, which cannot be resolved together with FastAPI 0.115.6's pins in
+        # one install. `shipsafe scan` imports no third-party package, so this
+        # job does not need the re-pin that the server does.
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install .
+          python -m pip install -r backend/requirements-semgrep.txt
+
+      - name: Scan the repository
+        # Exit codes: 0 no critical or high finding, 1 a critical or high
+        # finding, 2 the scan is incomplete, 3 the command could not be run.
+        # The step fails on 1 and on 2, so an incomplete scan never passes.
+        id: scan
+        run: |
+          set +e
+          shipsafe scan . --output shipsafe-report.json
+          code=$?
+          set -e
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          exit "$code"
+
+      - name: Summarise the report
+        # Written to the job summary, which needs no extra permission.
+        if: always()
+        run: |
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json, pathlib
+          path = pathlib.Path("shipsafe-report.json")
+          if not path.is_file():
+              print("## ShipSafe\n\nNo report was written, so the scan did not run.")
+              raise SystemExit(0)
+          report = json.loads(path.read_text())
+          counts = report["counts"]
+          print("## ShipSafe")
+          print()
+          print(f"**Verdict:** {report['verdict']}")
+          print()
+          print("| Severity | Findings |")
+          print("|---|---|")
+          for name in ("critical", "high", "medium", "low"):
+              print(f"| {name.capitalize()} | {counts[name]} |")
+          print()
+          print("| Scanner | State |")
+          print("|---|---|")
+          for name, state in report["scanner_states"].items():
+              print(f"| {name} | {state} |")
+          print()
+          if report["notes"]:
+              print("### What was not checked")
+              print()
+              for note in report["notes"]:
+                  print(f"- {note}")
+              print()
+          if report["findings"]:
+              print("### Findings, worst first")
+              print()
+              print("| Severity | Rule | File | Line |")
+              print("|---|---|---|---|")
+              for item in report["findings"]:
+                  print(
+                      f"| {item['severity']} | `{item['rule']}` | "
+                      f"`{item['file']}` | {item['line']} |"
+                  )
+          else:
+              print("No findings were reported. This covers only what ShipSafe checks.")
+          PY
+
+      - name: Upload the report
+        # Kept for debugging a failed build. The artifact holds masked snippets
+        # only; ShipSafe never writes a secret value into the report.
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: shipsafe-report
+          path: shipsafe-report.json
+          retention-days: 7
+          if-no-files-found: ignore

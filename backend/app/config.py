@@ -14,6 +14,8 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent
 REPO_DIR = BACKEND_DIR.parent
 FRONTEND_DIST = REPO_DIR / "frontend" / "dist"
 
+VERSION = "0.1.0"
+
 SESSION_COOKIE_NAME = "shipsafe_session"
 SESSION_MAX_AGE_SECONDS = 8 * 60 * 60
 LOGIN_WINDOW_SECONDS = 5 * 60

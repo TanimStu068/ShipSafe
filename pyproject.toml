@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "shipsafe"
+version = "0.1.0"
+description = "Check AI-written code before you ship it. Reads code; never runs it."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+    "fastapi==0.115.6",
+    "uvicorn[standard]==0.34.0",
+    "pydantic==2.10.4",
+    "python-multipart==0.0.37",
+]
+
+# The risky-code scanner needs Semgrep, which is deliberately NOT listed here.
+# Semgrep brings its own starlette, pydantic and mcp, and those cannot be
+# resolved together with FastAPI 0.115.6's pins in a single install. Install it
+# as a second step, from backend/requirements-semgrep.txt. The `shipsafe scan`
+# command imports no third-party package, so it works either way.
+
+[project.scripts]
+shipsafe = "app.cli:main"
+
+[tool.setuptools]
+# The package lives in backend/app, so it is mapped by hand. Nothing outside
+# backend/app is installed, and the scanned project's files never are.
+package-dir = { "" = "backend" }
+
+[tool.setuptools.packages.find]
+where = ["backend"]
+include = ["app*"]
+
+[tool.setuptools.package-data]
+# ShipSafe's own Semgrep rules must travel with the command, because the
+# risky-code scanner reads them from the installed package.
+app = ["rules/*.yml"]
