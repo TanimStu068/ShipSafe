@@ -1468,3 +1468,195 @@ update the README and the blueprint, log here, commit and push.
   developer can edit or delete the hook, and the baseline file can be edited by
   hand. The GitHub Action is the gate that does not depend on the pusher.
 - The GitHub Action was not run on GitHub-hosted runners in this task.
+
+---
+
+## Task 12 - Package install guard (blueprint sections 3 and 8)
+
+**Model:** Claude Opus 4.8
+
+**What was asked**
+Add `shipsafe add npm <package>` and `shipsafe add pip <package>`. Before
+installing, check that the package exists, its age, similarity to popular names,
+known vulnerabilities and install scripts. Block missing or vulnerable packages,
+ask for confirmation on warnings, and install the exact version that was
+checked. This is the only feature allowed to install packages, only in the
+user's own project on explicit command, never for scanned code. Use argument
+arrays and disable npm install scripts by default. Dependencies of the package
+must also be checked, or the output must clearly say they were not. Add tests,
+run all old and new tests, try the feature for real, update the README and the
+blueprint, log here, commit and push.
+
+**What was built**
+- `backend/app/add.py` - the whole feature.
+  - `parse_specifier()` splits `name`, `name@version` (npm) and `name==version`
+    (pip), validates the name against a registry-name pattern, and refuses a
+    version range, because ShipSafe installs the exact version it checked.
+  - `check_package()` runs the checks for one name at one exact version:
+    existence, age (30 days, the same constant the scanner uses), similarity to
+    a popular name (the scanner's own `similar_popular_name`), npm install
+    script, and OSV advisories for that exact version. A missing package, an
+    unpublished version and any advisory are blockers; age, similarity and
+    install scripts are warnings.
+  - `_first_fixed_version()` reads the advisory's own affected ranges, so a
+    blocker names the version that fixes it, or says none is published.
+  - `dependency_names()` reads the dependencies of the exact version from the
+    registry. npm `dependencies` and `optionalDependencies` are checked;
+    `peerDependencies` are reported as not checked and asked about, because
+    whether npm installs them depends on the project. PyPI `requires_dist` is
+    read with extras skipped. A dependency declared with a range is checked at
+    the version the registry calls latest, and the output says so.
+  - `install_command()` returns an argument array. npm gets `--save-exact`,
+    `--no-fund`, `--no-audit` and, unless `--allow-scripts` was given,
+    `--ignore-scripts`. `project_environment()` also sets
+    `NPM_CONFIG_IGNORE_SCRIPTS=true` so a project `.npmrc` cannot switch scripts
+    back on.
+  - `pip_prefix()` chooses the project's own environment: an activated
+    `VIRTUAL_ENV`, then `.venv`, then `venv`. A bare `pip` on `PATH` is not
+    used, because ShipSafe cannot tell where it would write. `_pip_target_is_shipsafe()`
+    refuses an install into the environment ShipSafe itself runs from.
+  - `add()` blocks on blockers, installs nothing when a check could not run,
+    asks for a typed `yes` on warnings (an empty answer, `no`, or a
+    non-interactive shell installs nothing), honours `--dry-run`, and reports a
+    failed install with its exit code. `--yes` skips the warning question only;
+    it never bypasses a blocker.
+- `backend/app/cli.py` - `shipsafe add npm|pip <package>` with `--yes`,
+  `--dry-run` and, for npm, `--allow-scripts`. The installer is imported inside
+  the `add` handler only, so `scan` and `guard` never load it.
+- `backend/app/registries.py` - `NpmRegistry.document()`,
+  `PyPiRegistry.document(name, version)` and `OsvClient.advisory_document()`, so
+  dependencies and fix versions can be read.
+- `backend/tests/test_add.py` - 53 tests. No test installs anything: the
+  installer is a recorder and every registry answer is recorded.
+- `README.md` - an "Adding a package" section and five new limitations.
+- `docs/ShipSafe-Blueprint.md` - the install guard recorded in section 7 and
+  `add.py` added to the layout.
+
+**What worked**
+- Full backend suite: `cd backend && ../.venv/bin/python -m pytest -q` -> 610
+  passed, 1 warning (the same Starlette `anyio` deprecation), process exit 0.
+  That is 53 more than the 557 of Task 11.
+- Semgrep rule self-test: 15/15.
+- Tried for real against the live npm registry, PyPI and OSV, in throwaway
+  projects under `/tmp`:
+  1. `add npm shipsafe-does-not-exist-zzz` -> blocked, exit 1, "not found on
+     the public npm registry. It may be private, or the name may be wrong."
+  2. `add npm lodash@4.17.20` -> blocked, exit 1, four advisories listed with
+     severity, summary, the fixing version and the OSV link.
+  3. `add npm lodahs --dry-run` -> the name-similarity warning was shown and
+     the package was also blocked by a MAL-2025-25502 advisory. Nothing was
+     installed and no `node_modules` was created.
+  4. `add npm lodash@^4.17.21` and `add pip "requests>=2.31.0"` -> refused with
+     a message naming the exact-version rule, exit 3.
+  5. `add npm left-pad@1.3.0 --yes` -> installed. `package.json` gained
+     `"left-pad": "1.3.0"`, an exact pin, and `node_modules/left-pad` was at
+     1.3.0.
+  6. `add npm chalk@4.1.2 --yes` -> both dependencies checked and listed
+     (`ansi-styles`, `supports-color`), then installed at 4.1.2.
+  7. `add pip requests==2.19.0` -> blocked, exit 1, ten advisories. Nothing was
+     installed.
+  8. `add pip click==8.1.7 --yes` -> both dependencies checked (`colorama`,
+     `importlib-metadata`), then installed into the project's own `venv`.
+  9. `add npm esbuild@0.25.0` with the answer `no` -> the install-script warning
+     was shown, nothing was installed, exit 2. Repeated with `--yes` -> installed
+     with `--ignore-scripts` on the command line.
+  10. `add pip six==1.16.0 --yes` in a folder with no virtual environment ->
+      refused, exit 2, with a message asking for one. Nothing was installed.
+
+**Errors**
+1. **ShipSafe's own virtual environment was polluted.** The first version of the
+   pip install used `sys.executable`, which is ShipSafe's own interpreter, so
+   `add pip click==8.1.7` installed `click 8.1.7` into
+   `.venv/lib/python3.12/site-packages` instead of the trial project. `pip check`
+   then reported `semgrep 1.190.0 has requirement click~=8.4.2, but you have
+   click 8.1.7`. The project's own `venv` stayed empty, so the trial looked
+   successful while it had installed into the wrong place.
+2. The first fix for 1 compared `Path(prefix[0]).resolve().parent` with
+   `Path(sys.executable).resolve().parent`. A virtual environment's interpreter
+   is a symlink to the base Python, so resolving collapsed every environment
+   into one path and the guard refused a legitimate project environment.
+3. The first version compared the wrong way round (`!=` instead of `==`) after
+   the resolve fix, so the ShipSafe environment was accepted and every other
+   environment refused.
+4. `pip install` on a bare `PATH` was first allowed as a fallback. It cannot be
+   checked for where it would write, so it was removed.
+5. The first version reported "Dependencies: this version declares none" for a
+   package that was blocked and had never been resolved. That claimed a check
+   that never ran.
+6. `dependency_names()` returned a 2-tuple from `_npm_dependencies()` but
+   `build_plan()` unpacked three, which failed 14 tests with
+   `ValueError: not enough values to unpack`.
+7. `test_a_vulnerable_dependency_blocks_the_install` failed because the
+   recording transport answered every OSV batch call with the same result list,
+   so the second query got the first query's answer. The recorder was changed to
+   answer per call.
+8. The pip range message for `requests>=2.31.0` first read "That pip package
+   name is not valid", which is true but unhelpful.
+
+**Fixes**
+1. Reinstalled the pinned `click~=8.4.2` in ShipSafe's own environment
+   (`Successfully installed click-8.4.2`), then verified `pip check` no longer
+   reports click and that the full suite and the Semgrep rule tests still pass.
+   `pip_prefix()` now selects the project's environment and never
+   `sys.executable`. Two tests cover it: one that a project `.venv` is preferred,
+   and one that installing into ShipSafe's own environment is refused.
+2. The environment is now identified by the directory above `bin`, with
+   `os.path.abspath` and no symlink resolution.
+3. The comparison was corrected to `==` against `sys.prefix`.
+4. The bare-`pip` fallback was removed. With no virtual environment the command
+   refuses and says how to create one.
+5. `describe()` now prints "Dependencies: not checked, because this package is
+   not being installed" for a blocked package. A test asserts it never claims
+   "declares none" for one.
+6. `_npm_dependencies()` and `_pypi_dependencies()` both return
+   `(names, unreadable, not_checked)`.
+7. The recording transport now answers OSV batch calls in call order.
+8. A range in a pip specifier now gets the exact-version message.
+
+**Retries**
+- `backend/tests/test_add.py`: 8 runs. 14 failed (unpack error), then 6 failed
+  (install output not carried into the result), then 1 failed (OSV recorder),
+  then 1 failed (pip target detection), then 2 failed, then 1 failed, then 1
+  failed, then 53 passed.
+- The full backend suite: 4 runs, 609 passed with 1 failure caused by a stray
+  `backend/tests/risky_code/__pycache__` directory that a Semgrep run had
+  created, then 610 passed three times after that directory was removed.
+- Semgrep rule self-test: 2 runs, 15/15 both times.
+- The live trial: 17 steps. Step 8 was run twice, once before and once after the
+  pip target fix, and the second run installed into the project's own `venv`.
+
+**Tests**
+- `tests/test_add.py`: the specifier grammar for npm, scoped npm and pip,
+  including ranges and hostile names; a missing package, a very new package, a
+  name close to a popular one, an install script, an advisory, an advisory with
+  and without a published fix, and an unpublished pinned version; an unreachable
+  registry and an unreachable OSV; npm and PyPI dependencies, a missing
+  dependency, a vulnerable dependency, optional dependencies, peer dependencies,
+  a package with no dependencies, and a dependency range; the install command
+  as an argument array with the exact version, scripts off by default and on
+  with `--allow-scripts`, the environment variable that also disables scripts,
+  the project virtual environment, the activated environment, the refusal to
+  install into ShipSafe itself, and the refusal with no environment; a warning
+  declined, a warning accepted, `--yes` not bypassing a blocker, `--dry-run`, a
+  failed install and a check that could not run; the three command-level cases;
+  and two boundary tests - that only `cli.py` can reach the installer and only
+  inside the `add` handler, and that the install never goes through a shell.
+
+**Not done, or worth knowing**
+- The dependency check covers direct dependencies only. Their own dependencies
+  are not checked, and the output says so on every run that has dependencies.
+- A dependency declared with a version range is checked at the version the
+  registry currently calls latest, which may not be the version the installer
+  resolves. The output says this.
+- npm `peerDependencies` are not checked, because whether npm installs them
+  depends on the project. The output says so and asks.
+- `add pip` can build a source distribution when a project publishes no wheel,
+  which runs that project's build code. This cannot be disabled for a
+  source-only package.
+- The advisory check uses OSV, so an advisory published after the install is
+  not seen.
+- The install runs with the project's own environment and configuration, apart
+  from the npm variables ShipSafe sets. A project `.npmrc` can still point npm
+  at a private registry; ShipSafe checks the public registry only.
+- The trial used a throwaway npm project and a throwaway virtual environment
+  under `/tmp`. Nothing was installed into this repository or its dependencies.

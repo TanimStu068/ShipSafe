@@ -284,6 +284,58 @@ def _build_parser() -> argparse.ArgumentParser:
             "from stdin."
         ),
     )
+
+    add = commands.add_parser(
+        "add",
+        help="check a package, then install the exact version that was checked",
+        description=(
+            "Check a package on the public registry - that it exists, its age, "
+            "how close the name is to a popular package, known vulnerabilities "
+            "and install scripts - and then install the exact version that was "
+            "checked. This is the only ShipSafe command that installs anything, "
+            "it only ever installs into the folder you are standing in, and it "
+            "only runs because you typed it."
+        ),
+        epilog=ADD_HELP,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    add_commands = add.add_subparsers(
+        dest="add_ecosystem", required=True, metavar="npm | pip"
+    )
+    for ecosystem, label in (("npm", "npm"), ("pip", "PyPI")):
+        subcommand = add_commands.add_parser(
+            ecosystem,
+            help=f"check and install an {label} package",
+            description=f"Check and install one {label} package into the current folder.",
+            epilog=ADD_HELP,
+            formatter_class=argparse.RawDescriptionHelpFormatter,
+        )
+        subcommand.add_argument(
+            "package",
+            help=(
+                "name, or name@version for npm and name==version for pip. "
+                "A version range is refused."
+            ),
+        )
+        subcommand.add_argument(
+            "--yes",
+            action="store_true",
+            help="do not ask before installing a package with warnings",
+        )
+        subcommand.add_argument(
+            "--dry-run",
+            action="store_true",
+            help="check and print the install command, but install nothing",
+        )
+        if ecosystem == "npm":
+            subcommand.add_argument(
+                "--allow-scripts",
+                action="store_true",
+                help=(
+                    "let npm run the package's install scripts. Off by default: "
+                    "an install script runs code from the package on this machine."
+                ),
+            )
     return parser
 
 
@@ -294,10 +346,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     parser = _build_parser()
     arguments = parser.parse_args(argv)
+    if arguments.command == "add":
+        return _add(arguments)
     if arguments.command == "guard":
         return _guard(arguments)
     if arguments.command != "scan":  # pragma: no cover - argparse requires a command
-        parser.error("the only commands are scan and guard")
+        parser.error("the only commands are scan, guard and add")
 
     report, code = scan_folder(arguments.folder)
     _emit(report, arguments.output)
@@ -311,6 +365,48 @@ def main(argv: Sequence[str] | None = None) -> int:
             "shipsafe: the scan is incomplete, so this result does not cover everything.\n"
         )
     return code
+
+
+ADD_HELP = """\
+exit codes:
+  0  the package was installed
+  1  blocked: the package is missing or has a known vulnerability
+  2  nothing was installed: you declined, or a check could not run
+  3  the command could not be run
+
+ShipSafe installs into the folder you are standing in, and only because you
+typed this command. `shipsafe scan` and `shipsafe guard` never install
+anything. npm install scripts are disabled unless you pass --allow-scripts.
+"""
+
+
+def _add(arguments: argparse.Namespace) -> int:
+    """Run ``shipsafe add npm|pip <package>``."""
+    from .add import AddError, Request
+    from .add import add as add_package
+    from .add import parse_specifier
+    from .manifests import NPM, PYPI
+
+    ecosystem = NPM if arguments.add_ecosystem == "npm" else PYPI
+    try:
+        name, version = parse_specifier(ecosystem, arguments.package)
+    except AddError as error:
+        sys.stderr.write(f"shipsafe: {error}\n")
+        return EXIT_USAGE
+
+    request = Request(
+        ecosystem=ecosystem,
+        name=name,
+        version=version,
+        project=Path.cwd(),
+        allow_scripts=bool(getattr(arguments, "allow_scripts", False)),
+        assume_yes=arguments.yes,
+        dry_run=arguments.dry_run,
+    )
+    result = add_package(request)
+    stream = sys.stdout if result.exit_code == 0 else sys.stderr
+    stream.write("\n".join(result.lines) + "\n")
+    return result.exit_code
 
 
 def _guard(arguments: argparse.Namespace) -> int:

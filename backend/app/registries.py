@@ -177,6 +177,25 @@ class RegistryClient:
 
 
 class NpmRegistry(RegistryClient):
+    def document(self, name: str) -> Any:
+        """The full metadata document for one npm package name.
+
+        Used by ``shipsafe add`` to read the dependencies declared by an exact
+        version. The abbreviated document is not enough for that.
+        """
+        key = f"npm-document|{name}"
+        hit, cached = self.cache.get(key)
+        if hit:
+            return cached
+        url = f"{NPM_REGISTRY}/{urllib.parse.quote(name, safe='@')}"
+        status, document = self._fetch(url)
+        if status == 404:
+            raise RegistryUnavailable("the npm registry does not have that package")
+        if not isinstance(document, dict):
+            raise RegistryUnavailable("the npm registry answered with an unexpected shape")
+        self.cache.set(key, document)
+        return document
+
     def lookup(self, name: str, version: str | None = None) -> PackageRecord:
         key = f"npm|{name}|{version or ''}"
         hit, cached = self.cache.get(key)
@@ -246,6 +265,30 @@ class NpmRegistry(RegistryClient):
 
 
 class PyPiRegistry(RegistryClient):
+    def document(self, name: str, version: str | None = None) -> Any:
+        """The full JSON document for one PyPI package, optionally at a version.
+
+        ``requires_dist`` lives in ``info``, and ``info`` describes one version,
+        so a pinned version is asked for by version. Without a version PyPI
+        answers for the latest release.
+        """
+        key = f"pypi-document|{name}|{version or ''}"
+        hit, cached = self.cache.get(key)
+        if hit:
+            return cached
+        quoted = urllib.parse.quote(name, safe="")
+        if version:
+            url = f"{PYPI_REGISTRY}/pypi/{quoted}/{urllib.parse.quote(version, safe='')}/json"
+        else:
+            url = f"{PYPI_REGISTRY}/pypi/{quoted}/json"
+        status, document = self._fetch(url)
+        if status == 404:
+            raise RegistryUnavailable("PyPI does not have that package")
+        if not isinstance(document, dict):
+            raise RegistryUnavailable("PyPI answered with an unexpected shape")
+        self.cache.set(key, document)
+        return document
+
     def lookup(self, name: str, version: str | None = None) -> PackageRecord:
         key = f"pypi|{name}|{version or ''}"
         hit, cached = self.cache.get(key)
@@ -367,6 +410,25 @@ class OsvClient(RegistryClient):
 
         self.cache.set(key, identifiers)
         return identifiers
+
+    def advisory_document(self, identifier: str) -> Any:
+        """The raw OSV record for one advisory.
+
+        ``advisory()`` reduces a record to the fields the scanner reports.
+        ``shipsafe add`` needs the affected ranges as well, to say which version
+        fixes the problem.
+        """
+        key = f"osv-vuln-document|{identifier}"
+        hit, cached = self.cache.get(key)
+        if hit:
+            return cached
+        status, document = self._fetch(
+            f"{OSV_API}/v1/vulns/{urllib.parse.quote(identifier, safe='')}"
+        )
+        if status == 404 or not isinstance(document, dict):
+            raise RegistryUnavailable("OSV did not return that advisory")
+        self.cache.set(key, document)
+        return document
 
     def advisory(self, identifier: str) -> Advisory:
         key = f"osv-vuln|{identifier}"

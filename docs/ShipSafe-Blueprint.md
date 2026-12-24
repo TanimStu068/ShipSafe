@@ -87,9 +87,25 @@ the push, so an unfinished scan is never a clean result. An existing hook is
 never overwritten. `git push --no-verify` bypasses the hook, so the GitHub
 Action is the second gate and is not skipped by it.
 
+**Package install guard.** `shipsafe add npm <package>` and `shipsafe add pip
+<package>` are the only commands that install anything, and only into the
+folder the user is standing in, only because the user typed them. Nothing that
+ShipSafe scans is ever installed, and `scan` and `guard` never run an
+installer. Before installing, the command checks on the public registry that
+the package exists, how old it is, how close the name is to a popular package,
+whether a published advisory applies to that exact version, and whether an npm
+version runs an install script. A missing package, a version that is not
+published, and any advisory block the install. Age, name similarity and install
+scripts are warnings that stop for a typed confirmation. A check that could not
+run installs nothing. The version that was checked is the version that is
+installed, so a version range is refused. Commands are argument arrays with no
+shell, and npm install scripts are disabled unless the user asks for them. The
+direct dependencies of the version are checked the same way; anything not
+checked is named in the output, never left silent.
+
 ```
 shipsafe/
-  backend/app/  main.py fetch.py models.py verdict.py ai.py db.py cli.py guard.py scanners/ rules/
+  backend/app/  main.py fetch.py models.py verdict.py ai.py db.py cli.py add.py guard.py scanners/ rules/
   backend/tests/
   frontend/src/ pages/ components/ api.ts
   scripts/make_demo.py

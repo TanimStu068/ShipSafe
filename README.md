@@ -4,9 +4,9 @@
 
 ShipSafe is a web application and command-line scanner for code produced with AI assistance. It accepts a public GitHub repository or a ZIP archive, reads the source as data, runs four focused scanners, and returns one of four explicit verdicts. Each finding includes its file, line, masked snippet, severity, plain-language explanation, suggested fix, and a prompt that can be copied into a coding agent.
 
-ShipSafe never executes scanned code, never installs packages from a scanned project, and never lets an optional AI model decide the verdict.
+ShipSafe never executes scanned code, never installs packages from a scanned project, and never lets an optional AI model decide the verdict. The one command that installs anything, `shipsafe add`, installs into your own project only because you typed it.
 
-> **Current status:** the web application, CLI, pre-push guard, GitHub Action example, four scanners, comparison workflow, English and Bangla explainer, and responsive React interface are implemented. The backend suite, frontend build, Semgrep rule tests, and browser journeys have been exercised. Known limitations are listed in [Known limitations](#known-limitations).
+> **Current status:** the web application, CLI, package install guard, pre-push guard, GitHub Action example, four scanners, comparison workflow, English and Bangla explainer, and responsive React interface are implemented. The backend suite, frontend build, Semgrep rule tests, and browser journeys have been exercised. Known limitations are listed in [Known limitations](#known-limitations).
 
 ## Contents
 
@@ -24,6 +24,7 @@ ShipSafe never executes scanned code, never installs packages from a scanned pro
 - [Configuration](#configuration)
 - [Demo app](#demo-app)
 - [Command line](#command-line)
+- [Adding a package](#adding-a-package)
 - [Pre-push guard](#pre-push-guard)
 - [GitHub Action](#github-action)
 - [API](#api)
@@ -239,6 +240,7 @@ ShipSafe/
 │   │   ├── db.py                    SQLite storage and migration
 │   │   ├── progress.py              Bounded progress-job store
 │   │   ├── cli.py                   `shipsafe scan` command
+│   │   ├── add.py                   `shipsafe add npm|pip` install guard
 │   │   ├── guard.py                 `shipsafe guard` pre-push hook
 │   │   ├── scanners/                Four scanner implementations
 │   │   └── rules/                   ShipSafe Semgrep rules
@@ -374,6 +376,79 @@ The report is one JSON document on stdout. Operational messages go to stderr, so
 A critical or high finding outranks an incomplete scan. This prevents a failed scanner from hiding a finding that blocks shipping. Medium and low findings alone still exit 0; inspect the report counts.
 
 The CLI stores nothing, so its scans do not appear in web History and cannot be compared through the web comparison endpoint.
+
+## Adding a package
+
+`shipsafe add npm <package>` and `shipsafe add pip <package>` check a package on the public registry **before** anything is installed, then install the exact version that was checked.
+
+```bash
+cd your-project
+shipsafe add npm left-pad@1.3.0
+shipsafe add pip requests==2.32.3
+```
+
+This is the **only** ShipSafe command that installs anything. `shipsafe scan` and `shipsafe guard` read code as data and never run an installer; they do not even import the module that can. `add` installs into the folder you are standing in, takes no path argument, and runs only because you typed it. Scanned code is never installed.
+
+### What is checked first
+
+| Check | Result |
+|---|---|
+| Not on the public registry | **Blocks.** The text says "not found on the public registry", never "malware" — the name may be private or misspelled |
+| A published advisory for that exact version | **Blocks**, and names the advisory, its severity, the version that fixes it, and the OSV link |
+| The requested version is not published | **Blocks** |
+| First published within 30 days | Warning; asks |
+| Name within one or two letters of a popular package | Warning; asks |
+| The npm version runs an install script | Warning; asks |
+| A registry, OSV or the age check could not run | Nothing is installed, and the output says which check did not run |
+
+Warnings stop and ask for a typed `yes`. An empty answer, `no`, or a non-interactive shell installs nothing. `--yes` skips the question for warnings only — it never bypasses a blocker. `--dry-run` prints the checks and the exact install command and installs nothing.
+
+### The exact version that was checked
+
+The version is resolved from the registry, checked, and then pinned on the install command line, so the installer cannot pick something else. A version range is refused:
+
+```text
+$ shipsafe add npm lodash@^4.17.21
+shipsafe: Give an exact npm version, for example left-pad@1.3.0. ShipSafe installs
+the exact version it checked, so a range such as ^1.3.0 is refused.
+```
+
+### Install scripts are off by default
+
+npm is always run with `--ignore-scripts`, and `NPM_CONFIG_IGNORE_SCRIPTS=true` is set in the environment as well, so a project `.npmrc` cannot switch them back on. `--allow-scripts` turns them on; the warning about the script is still shown and still asks.
+
+### Argument arrays, never a shell
+
+Every command is an argument array passed to `subprocess.run` with no shell, and the package name is validated against a registry-name pattern before it is used anywhere. A name like `left-pad; rm -rf /` is refused before any request or command runs.
+
+### Dependencies are checked, or the output says they were not
+
+The dependencies of the exact version are read from the registry and each one is checked the same way. A missing or vulnerable dependency blocks the install too. The output always states what was and was not checked:
+
+```text
+ShipSafe checked chalk 4.1.2 from the public npm registry.
+  Dependencies checked (2):
+    ansi-styles 7.0.0 - nothing to report
+    supports-color 11.0.0 - nothing to report
+  A dependency declared with a version range was checked at the version the
+  registry currently calls latest.
+  Only the direct dependencies were checked. Their own dependencies were not checked.
+```
+
+`optionalDependencies` are checked. `peerDependencies` are not, because whether npm installs them depends on the project; the output says so and asks. A dependency that declares a range is checked at the version the registry currently calls latest, and the output says that.
+
+### Where pip installs
+
+pip installs into the project's own virtual environment — an activated one, then `.venv`, then `venv`. ShipSafe never installs into the Python environment it is running from, because that would change the tool doing the checking; if that is the only environment available, the command refuses. With no virtual environment at all it refuses rather than guessing where a bare `pip` would write.
+
+### Exit codes
+
+| Code | Meaning |
+|---:|---|
+| 0 | The package was installed |
+| 1 | Blocked: the package or a dependency is missing or has a known vulnerability |
+| 2 | Nothing was installed: you declined, or a check could not run |
+| 3 | The command could not be run |
 
 ## Pre-push guard
 
@@ -621,6 +696,11 @@ The fresh-clone run exposed one documentation/demo mismatch: the generator print
 - The pre-push guard scans at most 50 commits per push and refuses a larger one rather than checking it partly. Push in smaller steps.
 - The guard reads each commit's tree, so a push of many commits is scanned once per commit and can be slow on a large repository.
 - `git push --no-verify` bypasses the guard by design. The GitHub Action is the gate that cannot be skipped locally.
+- `shipsafe add` checks a package's direct dependencies; their own dependencies are **not** checked, and the output says so on every run. A transitive dependency can still carry a problem.
+- A dependency declared with a version range is checked at the version the registry currently calls latest, which may not be the version the installer resolves.
+- `shipsafe add pip` builds a source distribution when the project publishes no wheel, which runs that project's build code. Prefer packages that ship wheels.
+- npm `peerDependencies` are not checked; whether npm installs them depends on the project.
+- The advisory check uses OSV. An advisory published after the install is not seen.
 
 ## Likely questions
 
