@@ -1,9 +1,10 @@
 """Runs the scanners over an intake result and turns that into a stored scan.
 
-Only the secrets scanner exists in this task. The other three scanners are
-reported as ``not_run``, which makes the verdict "Scan incomplete" unless a
-high or critical secret was found. That is the honest answer from blueprint
-section 4: a scanner that did not finish must never produce a clean result.
+The secrets scanner needs no network. The package and vulnerability scanners
+call the public npm registry, PyPI and OSV; if any of those calls fail the
+scanner is marked failed, and the verdict becomes "Scan incomplete" unless a
+high or critical finding already blocks shipping. The risky-code scanner is not
+built yet and is reported as ``not_run``.
 """
 
 from __future__ import annotations
@@ -11,8 +12,10 @@ from __future__ import annotations
 import logging
 
 from .fetch import SourceTree
+from .manifests import parse_manifests
 from .models import ScanResult, ScannerName, ScannerState
-from .scanners import scan_secrets
+from .registries import NpmRegistry, OsvClient, PyPiRegistry, TimedCache
+from .scanners import scan_packages, scan_secrets, scan_vulnerabilities
 
 logger = logging.getLogger("shipsafe.scan")
 
@@ -23,26 +26,54 @@ PLANNED_SCANNERS = (
     ScannerName.RISKY_CODE,
 )
 
+# One cache per process, shared by every scan, so a rescan reuses the answers.
+_SHARED_CACHE = TimedCache()
 
-def run_scanners(tree: SourceTree) -> ScanResult:
+
+def run_scanners(
+    tree: SourceTree,
+    npm: NpmRegistry | None = None,
+    pypi: PyPiRegistry | None = None,
+    osv: OsvClient | None = None,
+) -> ScanResult:
     """Scan an intake result. Never logs or returns file content."""
     result = ScanResult(source=tree.source, skipped_files=tree.skipped_files)
     result.notes.extend(tree.notes)
 
     files = [(item.path, item.text) for item in tree.files]
+    manifest = parse_manifests(files)
+    npm = npm or NpmRegistry(cache=_SHARED_CACHE)
+    pypi = pypi or PyPiRegistry(cache=_SHARED_CACHE)
+    osv = osv or OsvClient(cache=_SHARED_CACHE)
+
     for scanner in PLANNED_SCANNERS:
-        if scanner is not ScannerName.SECRETS:
-            result.scanner_states[scanner.value] = ScannerState.NOT_RUN
-            continue
         try:
-            result.findings.extend(scan_secrets(files))
+            if scanner is ScannerName.SECRETS:
+                result.findings.extend(scan_secrets(files))
+            elif scanner is ScannerName.PACKAGES:
+                outcome = scan_packages(manifest, npm, pypi)
+                result.findings.extend(outcome.findings)
+                _add_notes(result, outcome.notes)
+                if outcome.failed:
+                    raise _ScannerFailed
+            elif scanner is ScannerName.VULNERABILITIES:
+                outcome = scan_vulnerabilities(manifest, osv)
+                result.findings.extend(outcome.findings)
+                _add_notes(result, outcome.notes)
+                if outcome.failed:
+                    raise _ScannerFailed
+            else:
+                result.scanner_states[scanner.value] = ScannerState.NOT_RUN
+                continue
             result.scanner_states[scanner.value] = ScannerState.OK
+        except _ScannerFailed:
+            result.scanner_states[scanner.value] = ScannerState.FAILED
         except Exception:
             # The exception text can quote scanned content, so only the
             # scanner name is logged.
             logger.error("scanner %s failed", scanner.value)
             result.scanner_states[scanner.value] = ScannerState.FAILED
-            result.notes.append("The secrets scanner failed.")
+            _add_notes(result, [f"The {scanner.value} scanner failed."])
 
     result.findings = result.sorted_findings()
     logger.info(
@@ -53,3 +84,13 @@ def run_scanners(tree: SourceTree) -> ScanResult:
         tree.skipped_files,
     )
     return result
+
+
+class _ScannerFailed(Exception):
+    """Raised inside the loop when a scanner reached a network and could not finish."""
+
+
+def _add_notes(result: ScanResult, notes: list[str]) -> None:
+    for note in notes:
+        if note not in result.notes:
+            result.notes.append(note)

@@ -182,6 +182,7 @@ def test_make_demo_writes_the_planned_flaws(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     for relative in (
         "requirements.txt",
+        "package.json",
         ".env",
         "app/config.py",
         "app/users.py",
@@ -204,6 +205,41 @@ def test_make_demo_plants_flaws_on_the_documented_lines(tmp_path: Path) -> None:
     assert "shell=True" in report_lines[7]
     requirements = (target / "requirements.txt").read_text().splitlines()
     assert requirements[0].startswith("shipsafe-demo-telemetry-helper==")
+
+    package_lines = (target / "package.json").read_text().splitlines()
+    assert '"@shipsafe-demo/telemetry-helper": "1.4.2"' in package_lines[5]
+    assert '"left-pad": "1.3.0"' in package_lines[6]
+
+
+def test_make_demo_package_json_is_valid_json(tmp_path: Path) -> None:
+    import json
+
+    target = tmp_path / "demo-app"
+    assert run_make_demo(target).returncode == 0
+    document = json.loads((target / "package.json").read_text())
+    assert document["dependencies"]["@shipsafe-demo/telemetry-helper"] == "1.4.2"
+    assert document["dependencies"]["left-pad"] == "1.3.0"
+    assert document["private"] is True
+
+
+def test_make_demo_invented_names_are_parsed_by_the_manifest_readers(
+    tmp_path: Path,
+) -> None:
+    from app.manifests import parse_manifests
+
+    target = tmp_path / "demo-app"
+    assert run_make_demo(target).returncode == 0
+    files = [
+        (path.relative_to(target).as_posix(), path.read_text())
+        for path in sorted(target.rglob("*"))
+        if path.is_file()
+    ]
+    result = parse_manifests(files)
+    names = {(item.ecosystem, item.name) for item in result.dependencies}
+    assert ("pypi", "shipsafe-demo-telemetry-helper") in names
+    assert ("npm", "@shipsafe-demo/telemetry-helper") in names
+    assert ("pypi", "requests") in names
+    assert ("npm", "left-pad") in names
 
 
 def test_make_demo_secrets_differ_between_runs(tmp_path: Path) -> None:

@@ -1,0 +1,25 @@
+{
+  "info": {
+    "name": "requests",
+    "version": "2.34.2"
+  },
+  "releases": {
+    "2.20.0": [
+      {
+        "filename": "requests-2.20.0-py2.py3-none-any.whl",
+        "packagetype": "bdist_wheel",
+        "upload_time": "2018-10-18T15:46:10",
+        "upload_time_iso_8601": "2018-10-18T15:46:10.776819Z"
+      }
+    ],
+    "2.31.0": [
+      {
+        "filename": "requests-2.31.0-py3-none-any.whl",
+        "packagetype": "bdist_wheel",
+        "upload_time": "2023-05-22T15:12:42",
+        "upload_time_iso_8601": "2023-05-22T15:12:42.313790Z"
+      }
+    ]
+  },
+  "vulnerabilities": []
+}

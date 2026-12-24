@@ -3,9 +3,9 @@
 **AI writes the code. ShipSafe checks it before you ship it.**
 
 > Status: in progress. The backend, password login and React frontend run
-> together on port 8080. Safe intake, the secrets scanner and the verdict logic
-> work. The package, vulnerability and risky-code scanners are not built yet, so
-> a scan with no secret findings reports "Scan incomplete". See
+> together on port 8080. Safe intake and three of the four scanners work:
+> secrets, packages and known vulnerabilities. The risky-code scanner is not
+> built yet, so a scan with no findings still reports "Scan incomplete". See
 > [docs/ShipSafe-Blueprint.md](docs/ShipSafe-Blueprint.md) for the plan.
 
 ## What exists now
@@ -19,6 +19,14 @@
   path tricks and symlinks, and enforces size, file-count and time limits.
 - Secrets scanner (patterns plus a randomness check) that stores only masked
   snippets, so a full secret never reaches the database, logs or API.
+- Package scanner that reads `package.json` and `requirements.txt` and checks
+  each dependency against the public npm registry and PyPI: not found, version
+  missing, very new, name close to a popular package, install script.
+- Vulnerability scanner that queries OSV for pinned versions and reports each
+  advisory with its identifier and severity.
+- Every registry and OSV call has a timeout and is cached. A network failure
+  marks that scanner as failed, so the verdict becomes "Scan incomplete" and
+  never a clean result.
 - Verdict logic for the four blueprint verdicts.
 - `POST /api/scans`, `GET /api/scans/{id}`, `GET /api/history`, stored in SQLite.
 - `scripts/make_demo.py`, which generates a deliberately flawed app in
@@ -48,6 +56,8 @@ Copy `.env.example` to `.env` for local settings. `.env` is ignored by git.
 cd backend && ../.venv/bin/python -m pytest
 ```
 The static-serving tests need `frontend/dist`, so build the frontend first.
+The package and vulnerability tests use recorded responses in
+`backend/tests/fixtures/` and never touch the network.
 
 ## Demo app
 ```bash

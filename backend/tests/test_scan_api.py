@@ -150,17 +150,17 @@ def test_scan_with_a_secret_is_do_not_ship(logged_in: TestClient) -> None:
     assert FAKE_PASSWORD not in response.text
 
 
-def test_clean_upload_is_scan_incomplete_while_scanners_are_missing(
-    logged_in: TestClient,
-) -> None:
+def test_upload_without_a_manifest_is_scan_incomplete(logged_in: TestClient) -> None:
     response = upload(logged_in, zip_bytes({"app.py": "print('hello')\n"}))
     assert response.status_code == 201, response.text
     body = response.json()
-    # Three scanners are not built yet, so the honest verdict is incomplete.
+    # The risky-code scanner is not built yet, so the verdict stays incomplete.
     assert body["verdict"] == "Scan incomplete"
     assert body["verdict"] not in {"No known issues found", "safe", "secure"}
     assert body["scanner_states"]["secrets"] == "ok"
-    assert body["scanner_states"]["packages"] == "not_run"
+    assert body["scanner_states"]["packages"] == "ok"
+    assert body["scanner_states"]["vulnerabilities"] == "ok"
+    assert body["scanner_states"]["risky_code"] == "not_run"
 
 
 def test_findings_are_worst_first(logged_in: TestClient) -> None:

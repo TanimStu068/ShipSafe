@@ -20,9 +20,10 @@ import string
 import sys
 from pathlib import Path
 
-# A name that is not on PyPI. Checked by the package scanner in a later task;
-# it must stay absent from the public registry.
-INVENTED_PACKAGE = "shipsafe-demo-telemetry-helper"
+# Names that are not on the public registries. Checked by the package scanner;
+# they must stay absent from PyPI and npm.
+INVENTED_PYPI_PACKAGE = "shipsafe-demo-telemetry-helper"
+INVENTED_NPM_PACKAGE = "@shipsafe-demo/telemetry-helper"
 
 ALPHABET = string.ascii_letters + string.digits
 
@@ -37,7 +38,18 @@ def fake_api_key() -> str:
 
 def build_files(password: str, api_key: str) -> dict[str, str]:
     return {
-        "requirements.txt": f"{INVENTED_PACKAGE}==1.4.2\nrequests==2.31.0\n",
+        "requirements.txt": f"{INVENTED_PYPI_PACKAGE}==1.4.2\nrequests==2.31.0\n",
+        "package.json": (
+            "{\n"
+            '  "name": "shipsafe-demo-app",\n'
+            '  "version": "0.1.0",\n'
+            '  "private": true,\n'
+            '  "dependencies": {\n'
+            f'    "{INVENTED_NPM_PACKAGE}": "1.4.2",\n'
+            '    "left-pad": "1.3.0"\n'
+            "  }\n"
+            "}\n"
+        ),
         ".env": f"DATABASE_PASSWORD={password}\nAWS_ACCESS_KEY_ID={api_key}\n",
         "app/config.py": (
             '"""Demo app configuration. Every value here is fake."""\n'
@@ -104,7 +116,8 @@ def main() -> int:
     print("  .env lines 1-2        committed .env with a password and a key")
     print("  app/users.py line 7   SQL built from a string")
     print("  app/report.py line 8  shell=True with user input")
-    print(f"  requirements.txt line 1  invented package {INVENTED_PACKAGE}")
+    print(f"  requirements.txt line 1  invented PyPI package {INVENTED_PYPI_PACKAGE}")
+    print(f"  package.json line 6      invented npm package {INVENTED_NPM_PACKAGE}")
     print("Nothing was installed and nothing was executed.")
     return 0
 

@@ -166,3 +166,74 @@ Blueprint sections 3, 4, 7, 8 and 9: safe GitHub clone and ZIP intake, the Findi
 - Three columns were added beyond the blueprint's table, because the verdict rules need them and the blueprint's tables have nowhere to put them: `scanner_states`, `skipped_files` and `notes` on `scans`, and `created_at` on `findings`.
 - The rate limiter and the in-memory sessions from task 1 are unchanged. The scan endpoints have no separate rate limit.
 - The verification servers on ports 8080 (pid 22166), 8081 (pid 33609) and 8082 (pid 35211) are still running, because the shell refuses to stop them. Stop them when you are done.
+
+---
+
+## Task 3 - Package and vulnerability scanners (prompt 3)
+
+**Model:** Claude Opus 4.8
+
+**What was asked**
+Blueprint sections 3 and 4: parse `package.json` and `requirements.txt`, query npm, PyPI and OSV with timeouts and caching, verify the API formats in official documentation before coding, handle scoped names, private registries and errors, and make a network failure mean incomplete rather than clean. Unit tests use recorded responses. Update the demo app with an invented package and confirm it returns not found.
+
+**API formats verified before coding**
+- npm: `GET https://registry.npmjs.org/:package`. The abbreviated document is requested with `Accept: application/vnd.npm.install-v1+json` and contains `name`, `modified`, `dist-tags` and `versions`, with `hasInstallScript` per version. The `time` map exists only in the full document. An unknown package answers 404 with `{"error":"Not found"}`. Source: `npm/registry` docs, `docs/responses/package-metadata.md` and `docs/REGISTRY-API.md`.
+- PyPI: `GET https://pypi.org/pypi/<project>/json` returns `info` (including `version`) and `releases` keyed by version, each file with `upload_time_iso_8601`. `releases` is marked deprecated in favour of the Index API. An unknown project answers 404. Source: `docs.pypi.org/api/json/`.
+- OSV: `POST /v1/querybatch` takes `queries` with `package.name`, `package.ecosystem` and `version`, and returns `results` in the input order with only `id` and `modified`; a result may carry `next_page_token`. `GET /v1/vulns/{id}` returns the full record with `database_specific.severity` (GitHub advisories publish LOW, MODERATE, HIGH, CRITICAL) and a `severity` array of CVSS vectors. Ecosystem names are case-sensitive (`PyPI`, not `pypi`). Source: `google.github.io/osv.dev/api/`.
+- All three were also called live and the recorded fixtures are trimmed copies of those answers.
+
+**What was built**
+- `backend/app/manifests.py` - reads `package.json` (dependencies, devDependencies, optionalDependencies, peerDependencies) and `requirements*.txt`. Records the declaration line, normalises PyPI names per PEP 503, and marks a dependency as not checkable when it comes from a URL, a git repository, a local path, an npm alias to a non-registry source, or a file that points at another index.
+- `backend/app/registries.py` - `NpmRegistry`, `PyPiRegistry` and `OsvClient` behind one `JsonTransport` protocol, with an 8 s timeout, an 8 MB response cap, and a shared `TimedCache` (1 hour, 5000 entries). `RegistryUnavailable` is raised for every transport, status and shape failure; a 404 is treated as a real answer. Includes a CVSS v3 base-score calculator.
+- `backend/app/scanners/packages.py` - rules `package-not-found` (high), `package-version-not-found` (medium), `package-install-script` (medium), `package-very-new` (low), `package-similar-name` (low), `package-not-checked` (low).
+- `backend/app/scanners/vulnerabilities.py` - OSV batch query for pinned versions, then one detail lookup per advisory; rule `known-vulnerability`.
+- `backend/app/scan.py` - runs all three built scanners, marks the risky-code scanner `not_run`, and marks a scanner `failed` when a registry or OSV call fails.
+- `backend/tests/fixtures/` - five recorded responses; `backend/tests/registries_support.py` - the recording transport.
+- `scripts/make_demo.py` - now also writes a `package.json` with the invented scoped npm package `@shipsafe-demo/telemetry-helper`.
+
+**What worked**
+- `cd backend && ../.venv/bin/python -m pytest -q` -> 340 passed.
+- The CVSS v3 calculator matched the independent `cvss` library on all seven vectors tested (9.8, 7.5, 1.8, 8.2, 8.6, 7.8, 4.7).
+- Live scan of the demo app on port 8083 took 5.0 s and returned `Do not ship` with 7 high and 6 medium findings: five secrets, `package-not-found` for the invented PyPI package on `requirements.txt:1`, `package-not-found` for the invented scoped npm package on `package.json:6`, and six OSV advisories for `requests==2.31.0` on `requirements.txt:2`.
+- The invented names are absent from both registries: PyPI 404 and npm 404.
+- The not-found wording is "was not found on the public npm/PyPI registry. It may be private, or the name may be wrong." The word "malware" appears nowhere in the response.
+- A rescan of the same ZIP took 0.026 s, with the same verdict, the same number of findings and identical fingerprints, so the cache works.
+- A scan with the registry and OSV hosts pointed at a dead port returned `Scan incomplete` with `packages: failed`, `vulnerabilities: failed`, three explanatory notes and no findings. The verdict was not "No known issues found".
+- Edge cases in one live scan: `@babel/core` resolved and produced a low-severity advisory; `left-pad@^1.3.0` was recognised as a range and not queried against OSV; a git dependency and a file with `--index-url` were both reported as not checked; `Flask_Login==1.0.0` was normalised to `flask-login` and its missing version reported.
+- No full secret in the response, the SQLite file or the server log for the new scans.
+
+**Errors**
+1. `test_line_continuation_is_joined` failed: `requests==2.31.0 \` followed by `--hash=...` left the whole tail in the specifier, so no pin was found.
+2. `test_url_requirement_is_not_checked` failed: after the fix above, the `@` URL marker had already been cut off, so a URL requirement looked like a normal one.
+3. `test_similar_name_is_a_low_warning` and `lodahs` failed: the 0.86 similarity threshold was above `lodahs`/`lodash` (0.833).
+4. Three OSV tests failed with `RegistryUnavailable`: the recorded batch fixture has two results, and the tests sent one query.
+5. `test_osv_identifier_is_url_encoded` failed: `urllib.parse.quote` leaves `/` unescaped by default, so an advisory id could add a path segment.
+6. `test_npm_scoped_name_keeps_its_slash_and_scope` failed: the client percent-encodes the slash in a scoped name. Both forms return 200 from the registry, so the encoding is harmless and the test expectation was wrong.
+7. `FileNotFoundError` for the fixtures: `registries_support.py` pointed one directory too high.
+
+**Fixes**
+1. Split the specifier on whitespace so trailing options are dropped.
+2. Moved the URL check before that split, so `name @ https://...` is still recognised as a URL requirement.
+3. Lowered the threshold to 0.82 after measuring 26 legitimate names (`requests-oauthlib`, `react-router`, `django-rest-framework` and others): none is flagged at 0.82, and `lodash-es` only becomes a false positive at 0.80.
+4. Added an `osv_routes` helper that answers a batch query with the requested identifiers and a detail document per identifier, so the tests exercise the real code path.
+5. Changed the advisory URL to `urllib.parse.quote(identifier, safe="")`.
+6. Corrected the test to expect `@babel%2Fcore`.
+7. Fixed the fixture path to `tests/fixtures`.
+
+**Retries**
+- `pytest` was run nine times in this task: six targeted runs (manifests twice, registries twice, package scanners twice, with four failing runs in between) and three full runs (338, then 340 passed twice).
+- The live scan was run once per case; the offline-failure case used a separate server on port 8084 with the registry hosts overridden.
+
+**Tests**
+- `cd backend && ../.venv/bin/python -m pytest -q` -> 340 passed, 1 warning (the same Starlette `anyio` deprecation).
+- New coverage: manifest parsing (sections, pins versus ranges, scoped names, aliases, line numbers, non-registry sources, private index, includes, continuations, PEP 503 normalisation, invalid JSON); registry clients (recorded documents, 404, unknown version, install script, missing time map, unexpected shapes, network failure, server error, caching, expiry, eviction, scoped name encoding); OSV (batch order, payload shape, pagination tokens, looping token, wrong result count, advisory detail, caching, id encoding); severity (label over CVSS, ecosystem label, CVSS v3, CVSS v4-only left unknown, malformed entries, seven reference base scores); package scanner (not found wording, missing version, very new, similar name, install script, not checked, failure handling, credential masking, fingerprints); vulnerability scanner (advisory reporting, severity, caching, ranges not queried, failures, unknown severity, one batch for both ecosystems).
+- No test in the suite touches the network.
+
+**Not done, or worth knowing**
+- The risky-code scanner is still `not_run`, so a scan with no findings reports "Scan incomplete". Blueprint section 11 is still only partly met: the SQL injection and the unsafe command in the demo app are not detected.
+- Only dependencies with an exact pin are queried against OSV. A range such as `^1.3.0` or `>=2` is reported in the notes as not queried rather than guessed at.
+- The "very new" and "similar name" checks are limited: the age check needs the npm full metadata document, which can exceed the 8 MB response cap for large packages, and the similar-name list holds 46 popular names rather than the whole registry.
+- The registry cache lives in memory in one process. A restart clears it, and a multi-process deployment would have one cache per process.
+- npm publish dates come from a second request per package. A repository with many npm dependencies therefore makes two requests per package.
+- No frontend screen shows these findings yet.
+- The verification servers started earlier in the session (ports 8080, 8081, 8082, 8083 and 8084) were still listening at the end of this task.
