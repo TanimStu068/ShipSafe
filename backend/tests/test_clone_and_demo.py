@@ -201,6 +201,7 @@ def test_make_demo_plants_flaws_on_the_documented_lines(tmp_path: Path) -> None:
     assert config_lines[4].startswith("SERVICE_TOKEN = ")
     users_lines = (target / "app" / "users.py").read_text().splitlines()
     assert "SELECT id, email FROM users" in users_lines[6]
+    assert "connection.execute" in users_lines[6]
     report_lines = (target / "app" / "report.py").read_text().splitlines()
     assert "shell=True" in report_lines[7]
     requirements = (target / "requirements.txt").read_text().splitlines()

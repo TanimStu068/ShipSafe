@@ -2,289 +2,579 @@
 
 **AI writes the code. ShipSafe checks it before you ship it.**
 
-> Status: in progress. The backend, password login and React frontend run
-> together on port 8080. Safe intake and all four scanners work: secrets,
-> packages, known vulnerabilities and risky code. A scan with no findings now
-> reports "No known issues found". The Home, Progress, Report, Finding,
-> History and Compare screens are built, with loading, empty and error states
-> and a 360 px layout. The explainer works in English and Bangla, with or
-> without a model API. Rescan and comparison are built. `shipsafe scan <folder>`
-> runs the same four scanners from a terminal, and
-> `.github/workflows/shipsafe.yml` is an example GitHub Action with least
-> permissions. See [docs/ShipSafe-Blueprint.md](docs/ShipSafe-Blueprint.md)
-> for the plan.
+ShipSafe is a web application and command-line scanner for code produced with AI assistance. It accepts a public GitHub repository or a ZIP archive, reads the source as data, runs four focused scanners, and returns one of four explicit verdicts. Each finding includes its file, line, masked snippet, severity, plain-language explanation, suggested fix, and a prompt that can be copied into a coding agent.
 
-## What exists now
-- FastAPI backend with `GET /api/health`, `POST /api/login`, `POST /api/logout`,
-  `GET /api/session` and `GET /api/protected/ping`.
-- Password login through `APP_PASSWORD`, with an HttpOnly session cookie and a
-  per-address limit on failed attempts.
-- React + TypeScript + Vite + Tailwind frontend, built and served by the same
-  process on `0.0.0.0:8080`.
-- Screens: Home (public GitHub URL or ZIP, Scan button), Progress (the four
-  scanners ticking through their states), Report (verdict, severity counts,
-  findings worst first), Finding (file and line, masked plain-text snippet,
-  why it matters, suggested fix, a prompt to copy), History (past scans and
-  the most common problems) and Compare (fixed, remaining, new, and not
-  confirmed fixed). Each has loading, empty and error states and the layout
-  has no horizontal overflow at 360 px.
-- Scanned content is rendered as plain text only. The Finding explanation and
-  suggested fix come from ShipSafe's own table, never from the scanned file.
-- Explainer: `POST /api/findings/{id}/explain` explains one stored finding in
-  English or Bangla, and `GET /api/languages` reports whether a model is set.
-  The explainer only writes words about a finding that already exists. It never
-  decides the verdict, never changes a finding, and is never given a secret.
-- Intake that accepts only `https://github.com/<owner>/<repo>` or a ZIP, blocks
-  path tricks and symlinks, and enforces size, file-count and time limits.
-- Secrets scanner (patterns plus a randomness check) that stores only masked
-  snippets, so a full secret never reaches the database, logs or API.
-- Package scanner that reads `package.json` and `requirements.txt` and checks
-  each dependency against the public npm registry and PyPI: not found, version
-  missing, very new, name close to a popular package, install script.
-- Vulnerability scanner that queries OSV for pinned versions and reports each
-  advisory with its identifier and severity.
-- Risky-code scanner that runs ShipSafe's own Semgrep rules for Python and
-  JavaScript/TypeScript: SQL built from strings, `eval`, shell commands, TLS
-  checks off, open CORS, a signing key in the source, unescaped HTML.
-- Only ShipSafe's rules run. The target's own rule files, `.semgrepignore`,
-  `.gitignore` and `nosemgrep` comments are ignored, and Semgrep runs with
-  metrics and its version check off.
-- Every registry and OSV call has a timeout and is cached. A network failure
-  marks that scanner as failed, so the verdict becomes "Scan incomplete" and
-  never a clean result. Semgrep failing, timing out or not parsing a file does
-  the same.
-- Verdict logic for the four blueprint verdicts.
-- `POST /api/scans`, `GET /api/scans/{id}`, `GET /api/history`, stored in SQLite.
-- `POST /api/scans/{id}/rescan` and `POST /api/scans/{id}/rescan/progress` repeat
-  a stored **public GitHub** scan. The URL is rebuilt from the stored source and
-  never read from the request. An uploaded ZIP cannot be rescanned, because its
-  files are deleted when the scan ends; the API answers 409 and the screens say
-  so instead of offering a button that would fail.
-- `GET /api/scans/{new_id}/compare/{old_id}` returns four buckets: `fixed`,
-  `remaining`, `new` and `not_confirmed_fixed`, with counts, plain-language
-  reasons and notes. See "Comparison" below.
-- `POST /api/scans/progress` and `GET /api/scans/progress/{job_id}` run a scan in
-  a worker thread so the Progress screen can follow it. The job store keeps
-  scanner states and the final scan ID only, never scanned source.
-- `GET /api/history` also returns severity counts, per-rule counts and
-  `most_common_problems`.
-- `shipsafe scan <folder>`, a command that runs the same four scanners over a
-  folder on this machine and prints a JSON report on stdout. See "Command line"
-  below.
-- `.github/workflows/shipsafe.yml`, an example GitHub Action that runs the
-  command on every push and pull request with `permissions: contents: read`.
-- `scripts/make_demo.py`, which generates a deliberately flawed app in
-  `demo-app/` (ignored by git) without installing or running anything.
+ShipSafe never executes scanned code, never installs packages from a scanned project, and never lets an optional AI model decide the verdict.
 
-## Run it
+> **Current status:** the web application, CLI, GitHub Action example, four scanners, comparison workflow, English and Bangla explainer, and responsive React interface are implemented. The backend suite, frontend build, Semgrep rule tests, and browser journeys have been exercised. Known limitations are listed in [Known limitations](#known-limitations).
+
+## Contents
+
+- [What ShipSafe checks](#what-shipsafe-checks)
+- [Product walkthrough](#product-walkthrough)
+- [Architecture](#architecture)
+- [How a scan works](#how-a-scan-works)
+- [How the verdict is decided](#how-the-verdict-is-decided)
+- [How comparison works](#how-comparison-works)
+- [How the optional explainer works](#how-the-optional-explainer-works)
+- [Safety model](#safety-model)
+- [Technology](#technology)
+- [Project layout](#project-layout)
+- [Quick start](#quick-start)
+- [Configuration](#configuration)
+- [Demo app](#demo-app)
+- [Command line](#command-line)
+- [GitHub Action](#github-action)
+- [API](#api)
+- [Data model](#data-model)
+- [Testing and verification](#testing-and-verification)
+- [Poridhi lab deployment](#poridhi-lab-deployment)
+- [Blueprint acceptance checks](#blueprint-acceptance-checks)
+- [Known limitations](#known-limitations)
+- [Likely questions](#likely-questions)
+- [Documentation](#documentation)
+
+## What ShipSafe checks
+
+| Scanner | What it reports | Implementation |
+|---|---|---|
+| Secrets | API keys, tokens, passwords, private keys, committed `.env` values | Named patterns plus a generic assignment rule with an entropy check |
+| Packages | Names absent from public registries, missing versions, very new packages, similar names, install scripts | npm and PyPI lookups for `package.json` and `requirements*.txt` |
+| Known vulnerabilities | Published advisories for exactly pinned versions | OSV batch and advisory-detail requests |
+| Risky code | SQL built from strings, dynamic evaluation, shell commands, disabled TLS checks, open CORS, unescaped HTML, hard-coded signing values | ShipSafe's own Semgrep rules for Python and JavaScript/TypeScript |
+
+Important interpretation rules:
+
+- A package absent from npm or PyPI is reported as **not found on the public registry**. It may be private or misspelled.
+- “Very new” and “similar name” are low-severity warnings, not proof of malicious intent.
+- The vulnerability scanner queries OSV only for exact version pins. It does not guess which version a range will resolve to.
+- A scanner failure or skipped file makes the result incomplete unless a critical or high finding already requires **Do not ship**.
+
+## Product walkthrough
+
+1. **Find** — enter a public `https://github.com/<owner>/<repo>` URL or upload a ZIP.
+2. **Follow** — watch the four scanner states update on the Progress screen.
+3. **Understand** — read the verdict, severity counts, and findings ordered worst first.
+4. **Explain** — open a finding for its masked source line, why it matters, and how to fix it.
+5. **Act** — copy the “Fix with Puku” prompt into a coding agent.
+6. **Prove** — scan again and compare fixed, remaining, new, and not-confirmed-fixed findings.
+
+The interface includes Home, Progress, Report, Finding, Compare, and History screens. Every screen has loading, empty, and error states. The layout is exercised at 360 px and 1280 px.
+
+## Architecture
+
+```mermaid
+flowchart TD
+  User["Browser, CLI, or GitHub Action"] --> API["FastAPI application"]
+  API --> Auth["Password session and rate limits"]
+  API --> Intake["GitHub and ZIP intake"]
+  Intake --> Tree["Bounded in-memory source tree"]
+  Tree --> Secrets["Secrets scanner"]
+  Tree --> Packages["Package scanner"]
+  Tree --> Vulns["Vulnerability scanner"]
+  Tree --> Risky["Risky-code scanner"]
+  Packages --> Registries["npm and PyPI"]
+  Vulns --> OSV["OSV"]
+  Risky --> Semgrep["ShipSafe Semgrep rules"]
+  Secrets --> Findings["Masked findings and coverage"]
+  Packages --> Findings
+  Vulns --> Findings
+  Risky --> Findings
+  Findings --> Verdict["Verdict engine"]
+  Verdict --> Store["SQLite"]
+  Store --> API
+  API --> Explainer["Optional explainer"]
+  Explainer --> Model["OpenAI-compatible model API"]
+```
+
+The FastAPI process serves both `/api/*` and the built React application from `frontend/dist`. The CLI uses the same scanner modules without the web server or SQLite.
+
+A white-background printable version of the project diagrams is available at [`docs/ShipSafe-Diagrams.pdf`](docs/ShipSafe-Diagrams.pdf).
+
+## How a scan works
+
+```mermaid
+sequenceDiagram
+  participant Client
+  participant API as FastAPI
+  participant Intake
+  participant Scanners
+  participant Store as SQLite
+  Client->>API: POST URL or ZIP
+  API->>API: Check session and scan capacity
+  API->>Intake: Validate and read source
+  Intake-->>API: Bounded source tree or refusal
+  API->>Scanners: Run four scanners with coverage tracking
+  Scanners-->>API: Findings, states, notes, coverage
+  API->>API: Apply verdict rules
+  API->>Store: Store masked findings and coverage
+  API-->>Client: Scan report
+```
+
+For the Progress screen, the same work runs in a worker thread. The job store retains scanner states and the final scan ID; it does not retain scanned source.
+
+### Intake boundaries
+
+- Only `https://github.com/<owner>/<repo>` is accepted for clones.
+- Credentials, ports, queries, fragments, traversal, localhost addresses, IP hosts, look-alike hosts, and non-HTTPS schemes are refused.
+- Git runs with HTTPS-only transport, hooks disabled, and submodules disabled.
+- ZIP entries are read in memory and are never extracted to the host filesystem.
+- Unsafe paths, symbolic links, encrypted entries, binary files, oversized files, and ignored directories are skipped and recorded.
+- Current limits are 20 MB upload, 50 MB total source, 1 MB per file, 5,000 files, 60 seconds for cloning, and 60 seconds for the network scanners.
+
+## How the verdict is decided
+
+```mermaid
+flowchart TD
+  Start["Scanner results"] --> High{"Critical or high finding?"}
+  High -->|Yes| Ship["Do not ship"]
+  High -->|No| Complete{"Every scanner finished and no files skipped?"}
+  Complete -->|No| Incomplete["Scan incomplete"]
+  Complete -->|Yes| Any{"Any finding?"}
+  Any -->|Yes| Review["Review before shipping"]
+  Any -->|No| None["No known issues found"]
+```
+
+The verdict is deterministic. The optional model can write explanation text, but it cannot change findings, counts, scanner states, or the verdict.
+
+## How comparison works
+
+```mermaid
+flowchart LR
+  Old["Older scan"] --> Match["One-to-one fingerprint matching"]
+  New["Newer scan"] --> Match
+  Match --> Fixed["Fixed"]
+  Match --> Remaining["Remaining"]
+  Match --> NewFindings["New"]
+  Match --> Unconfirmed["Not confirmed fixed"]
+  Coverage["Newer scan coverage"] --> Unconfirmed
+```
+
+A fingerprint uses scanner, rule, file, and a stable token without the line number. A finding that moves within the same file remains the same finding. Two identical findings are matched one to one.
+
+A disappeared finding is reported as **fixed** only when the newer scan checked the place where it existed. If the scanner failed, the file was skipped or not checked, a manifest was not read, or a dependency was not looked up, it is reported as **not confirmed fixed** with a reason.
+
+Uploaded ZIP scans can be compared, but cannot be rescanned because their source is deleted after scanning. Stored public GitHub scans can be rescanned from their validated stored source.
+
+## How the optional explainer works
+
+```mermaid
+flowchart TD
+  Finding["Stored finding"] --> Mask["Mask snippet again"]
+  Mask --> Prompt["Wrap code as data in prompt"]
+  Prompt --> Model["Optional model API"]
+  Model --> Check["Validate and mask answer"]
+  Check -->|Usable| Show["Show model text"]
+  Check -->|Unavailable or rejected| Builtin["Show ShipSafe built-in text"]
+  Builtin --> Show
+```
+
+The explainer:
+
+- reads the finding from SQLite by ID; a client cannot supply its own snippet;
+- sends only ShipSafe fields and the masked snippet;
+- wraps scanned text in data markers and tells the model to treat it as data;
+- rejects unusable answers and answers that overstate the result;
+- masks the answer before returning it;
+- falls back to ShipSafe's English or Bangla text when no model is configured or the model fails;
+- is rate-limited per client address.
+
+The API key is read from the environment and is sent only in the `Authorization` header. It is not logged, stored, or returned.
+
+## Safety model
+
+```mermaid
+flowchart TD
+  Input["Untrusted repository or ZIP"] --> Validate["Validate source and limits"]
+  Validate --> Read["Read files as data"]
+  Read --> NeverRun["Never execute code or install packages"]
+  Read --> OwnRules["Use only ShipSafe configuration and rules"]
+  Read --> Mask["Mask every detected secret"]
+  Mask --> Store["Store masked snippets only"]
+  Store --> Response["Return masked findings"]
+  Response --> Text["Render source as plain text"]
+```
+
+ShipSafe's core constraints are:
+
+- scanned code is data, never instructions;
+- scanned project configuration and rule files are ignored;
+- only ShipSafe's Semgrep rules run;
+- source is deleted after scanning;
+- every detected secret on a reported line is masked in every snippet for that line;
+- a failed scanner or skipped file cannot produce **No known issues found**;
+- the interface does not claim complete coverage;
+- a leaked credential must be rotated at its provider because Git history can retain it.
+
+## Technology
+
+| Layer | Choice |
+|---|---|
+| Frontend | React 19.3.1, TypeScript 7.1.2, Vite 8.4.6, Tailwind CSS 4.3.5 |
+| Backend | Python 3.11+, FastAPI 0.115.6, Pydantic 2.10.4, Uvicorn 0.34.0 |
+| Scanners | ShipSafe Python modules plus Semgrep 1.190.0 |
+| Storage | SQLite |
+| Tests | pytest 8.3.4, Playwright 1.66.1 |
+| CLI | `shipsafe`, implemented with the Python standard library import graph |
+
+## Project layout
+
+```text
+ShipSafe/
+├── .github/workflows/shipsafe.yml   Example read-only CI workflow
+├── backend/
+│   ├── app/
+│   │   ├── main.py                  FastAPI routes, middleware, static serving
+│   │   ├── auth.py                  Sessions and login limiter
+│   │   ├── fetch.py                 GitHub, ZIP, and folder intake
+│   │   ├── manifests.py             package.json and requirements parsing
+│   │   ├── registries.py            npm, PyPI, and OSV clients
+│   │   ├── scan.py                  Scanner orchestration and coverage
+│   │   ├── compare.py               Four-bucket comparison
+│   │   ├── verdict.py               Blueprint verdict rules
+│   │   ├── masking.py               Secret masking
+│   │   ├── ai.py                    Optional model explainer
+│   │   ├── explanations.py          Built-in English and Bangla text
+│   │   ├── db.py                    SQLite storage and migration
+│   │   ├── progress.py              Bounded progress-job store
+│   │   ├── cli.py                   `shipsafe scan` command
+│   │   ├── scanners/                Four scanner implementations
+│   │   └── rules/                   ShipSafe Semgrep rules
+│   ├── tests/                       Backend, CLI, workflow, and rule tests
+│   ├── requirements.txt             Server and test dependencies
+│   └── requirements-semgrep.txt     Semgrep and compatibility re-pins
+├── frontend/
+│   ├── src/                         React screens, API client, UI components
+│   ├── tests/                       Playwright journeys
+│   ├── package.json                 Exact frontend dependency versions
+│   └── playwright.config.ts         Phone and desktop projects
+├── scripts/make_demo.py             Generates the deliberately flawed demo
+├── docs/                            Blueprint, reports, demo script, diagrams
+├── pyproject.toml                   CLI package and entry point
+└── AGENTS.md                        Repository working rules
+```
+
+## Quick start
+
+### Prerequisites
+
+- Python 3.11 or newer
+- Node.js 20 or newer and npm
+- Git
+- enough network access to install dependencies and query npm, PyPI, and OSV
+
+### 1. Clone
+
 ```bash
-# 1. Backend dependencies (pinned in backend/requirements.txt)
+git clone git@github.com:TanimStu068/ShipSafe.git
+cd ShipSafe
+```
+
+### 2. Install the backend
+
+```bash
 python3 -m venv .venv
 .venv/bin/python -m pip install -r backend/requirements.txt
 .venv/bin/python -m pip install -r backend/requirements-semgrep.txt
 .venv/bin/python -m pip install "starlette>=0.40.0,<0.42.0" "pydantic==2.10.4"
-
-# 2. Frontend build (pinned in frontend/package.json and package-lock.json)
-cd frontend && npm ci && npm run build && cd ..
-
-# 3. Start the server
-cd backend
-APP_PASSWORD='choose-a-long-password' ../.venv/bin/python -m app.main
 ```
 
-Open `http://<host>:8080/` and log in with `APP_PASSWORD`. `GET /api/health` needs no login, so a Load Balancer probe can use it.
+Semgrep installs newer `starlette` and `pydantic` versions than FastAPI 0.115.6 accepts. The final command restores the server-compatible versions. Without Semgrep, the risky-code scanner reports a failure and the verdict becomes **Scan incomplete**.
 
-Semgrep brings its own `starlette` and `pydantic`, so it is installed from its
-own file and the two are re-pinned afterwards; without that step FastAPI
-0.115.6 does not start. `SEMGREP_BIN` overrides the binary when it lives
-somewhere else. Without Semgrep the risky-code scanner reports that it failed
-and the verdict stays "Scan incomplete"; it never reports a clean result.
+### 3. Build the frontend
 
-Copy `.env.example` to `.env` for local settings. `.env` is ignored by git.
+```bash
+cd frontend
+npm ci
+npm run build
+cd ..
+```
+
+### 4. Start ShipSafe
+
+```bash
+cd backend
+APP_PASSWORD='replace-with-a-long-password' \
+APP_HOST=0.0.0.0 \
+APP_PORT=8080 \
+../.venv/bin/python -m app.main
+```
+
+Open `http://<host>:8080/` and log in with `APP_PASSWORD`. `GET /api/health` is public so a Load Balancer can probe it.
+
+A fresh clone was exercised with exactly these dependency and build stages. The server returned a healthy response, served the built frontend, accepted the configured password, and completed a demo ZIP scan.
+
+## Configuration
+
+| Variable | Required | Default | Purpose |
+|---|---:|---|---|
+| `APP_PASSWORD` | Yes for web login | empty | Password for the web application |
+| `APP_HOST` | No | `0.0.0.0` | Server bind address |
+| `APP_PORT` | No | `8080` | Server port |
+| `SHIPSAFE_DB` | No | `backend/shipsafe.db` | SQLite database path |
+| `SEMGREP_BIN` | No | environment lookup | Explicit Semgrep executable |
+| `AI_BASE_URL` | No | empty | OpenAI-compatible API base URL |
+| `AI_API_KEY` | No | empty | Model API key |
+| `AI_MODEL` | No | empty | Model name |
+
+All three AI variables must be set before the model explainer is used. With any missing, ShipSafe returns its built-in explanation and makes no model request.
+
+Copy `.env.example` to `.env` for local settings. `.env`, SQLite databases, virtual environments, frontend build output, and the generated demo app are ignored by Git.
+
+## Demo app
+
+Generate the deliberately flawed application without installing or executing anything:
+
+```bash
+python3 scripts/make_demo.py
+cd demo-app
+zip -r ../demo.zip .
+cd ..
+```
+
+The generated app contains fake runtime-generated credentials, a committed `.env`, string-built SQL, a shell command with user input, and two invented package names. The generator prints the expected file and line for every planted flaw.
+
+Scan `demo.zip` in the web application, or use the API:
+
+```bash
+curl -c cookies.txt -X POST http://127.0.0.1:8080/api/login \
+  -H 'Content-Type: application/json' \
+  -d '{"password":"replace-with-a-long-password"}'
+
+curl -b cookies.txt -X POST http://127.0.0.1:8080/api/scans \
+  -F 'upload=@demo.zip'
+```
+
+The expected result is **Do not ship**, with the planted findings on their documented lines. Package and advisory counts can change as public registry and OSV data changes; scanner states and notes show whether every check completed.
+
+See [`docs/DEMO_SCRIPT.md`](docs/DEMO_SCRIPT.md) for the three-minute presentation flow.
 
 ## Command line
-`shipsafe scan <folder>` runs the same four scanners over a folder on this
-machine. It reads the code; it never runs it and never installs its packages,
-and it never uses the folder's own configuration or rule files.
+
+`shipsafe scan <folder>` runs the same four scanners over a local folder. It reads the source, never executes it, never installs its packages, and never uses the folder's configuration or rule files.
 
 ```bash
 python3 -m venv .venv
-.venv/bin/python -m pip install .                          # the command
-.venv/bin/python -m pip install -r backend/requirements-semgrep.txt   # risky-code rules
+.venv/bin/python -m pip install .
+.venv/bin/python -m pip install -r backend/requirements-semgrep.txt
 .venv/bin/shipsafe scan . --output shipsafe-report.json
 ```
 
-The report goes to stdout as one JSON document, so it pipes into `jq`.
-Everything ShipSafe says about the run itself - a scanner that could not
-start, a folder that was refused - goes to stderr, so stdout stays parseable.
+The report is one JSON document on stdout. Operational messages go to stderr, so stdout remains parseable.
 
 | Exit code | Meaning |
-|---|---|
+|---:|---|
 | 0 | No critical or high finding, and every check finished |
 | 1 | At least one critical or high finding |
-| 2 | The scan is incomplete: a scanner failed, files were skipped, or the folder could not be read |
-| 3 | The command could not be run (bad arguments) |
+| 2 | Incomplete: a scanner failed, files were skipped, or the folder could not be read |
+| 3 | The command could not be run because its arguments were invalid |
 
-A critical or high finding outranks an incomplete scan, exactly as the verdict
-rules do, so a scanner that failed cannot hide a problem that blocks shipping.
-A folder that could not be read is incomplete, never clean. Medium and low
-findings alone still exit 0; read the counts in the report for them.
+A critical or high finding outranks an incomplete scan. This prevents a failed scanner from hiding a finding that blocks shipping. Medium and low findings alone still exit 0; inspect the report counts.
 
-The report holds the verdict, the exit code, severity counts, every scanner's
-state, skipped-file count, notes and the findings worst first. Each finding
-carries the **masked** snippet only, so no secret value reaches the terminal,
-the file or a CI log. Findings use the same rules and fingerprints as the web
-app, so a finding found by both is the same finding.
-
-The command imports no third-party package, so it works with only `pip install .`.
-Without Semgrep the risky-code scanner reports that it failed, and the exit code
-is 2, never 0.
+The CLI stores nothing, so its scans do not appear in web History and cannot be compared through the web comparison endpoint.
 
 ## GitHub Action
-`.github/workflows/shipsafe.yml` runs the command on every push to `main`, every
-pull request and on demand.
 
-- `permissions: contents: read` at workflow and job level. Nothing is granted
-  write access, so a compromised step cannot push, tag or comment.
-- Every action is pinned to a commit SHA, not a movable tag.
-- `persist-credentials: false`, so the checkout token is not left in the
-  repository's git config.
-- The scan step fails on exit 1 and on exit 2, so an incomplete scan never
-  passes.
-- The report is summarised into the job summary, which needs no extra
-  permission. The JSON is uploaded as an artifact only when the job fails.
+[`.github/workflows/shipsafe.yml`](.github/workflows/shipsafe.yml) runs on pushes to `main`, pull requests, and manual dispatch.
 
-Copy the file into your own repository and adjust the install step if you keep
-ShipSafe elsewhere. It installs nothing from the scanned project.
+- Workflow and job permissions are `contents: read`.
+- Every external action is pinned to a full commit SHA.
+- Checkout credentials are not persisted.
+- The scan step fails on exit 1 and exit 2, so an incomplete scan cannot pass.
+- The report is written to the job summary without requiring extra permissions.
+- The JSON report is uploaded only when the job fails.
 
-## Optional AI explainer
-Without any model, every finding is explained in English and Bangla from
-ShipSafe's own built-in text. To use a model instead, set all three:
-```bash
-AI_BASE_URL="https://your-model-host/v1" \
-AI_API_KEY="[REDACTED]" \
-AI_MODEL="your-model-name" \
-APP_PASSWORD="[REDACTED]" ../.venv/bin/python -m app.main
+The workflow's install, scan, and summary steps were run locally. The workflow itself has not been observed on GitHub-hosted runners.
+
+## API
+
+All routes except health and login require the session cookie.
+
+| Method | Route | Purpose |
+|---|---|---|
+| `GET` | `/api/health` | Public service and build status |
+| `POST` | `/api/login` | Create a session |
+| `POST` | `/api/logout` | End the session |
+| `GET` | `/api/session` | Report session state |
+| `GET` | `/api/protected/ping` | Authenticated probe |
+| `POST` | `/api/scans` | Scan a GitHub URL or ZIP and wait for the result |
+| `POST` | `/api/scans/progress` | Start a background scan |
+| `GET` | `/api/scans/progress/{job_id}` | Read scanner progress |
+| `GET` | `/api/scans/{scan_id}` | Read one scan report |
+| `POST` | `/api/scans/{scan_id}/rescan` | Repeat a stored GitHub scan |
+| `POST` | `/api/scans/{scan_id}/rescan/progress` | Repeat a GitHub scan in the background |
+| `GET` | `/api/scans/{scan_id}/compare/{old_id}` | Compare two stored scans |
+| `GET` | `/api/history` | List scans and common problems |
+| `POST` | `/api/findings/{finding_id}/explain` | Explain one stored finding |
+| `GET` | `/api/languages` | Report languages and model configuration |
+
+Security headers include a strict Content-Security-Policy, `X-Content-Type-Options`, `X-Frame-Options`, and `Referrer-Policy`. `/api/*` responses use `Cache-Control: no-store`.
+
+## Data model
+
+```mermaid
+erDiagram
+  SCANS ||--o{ FINDINGS : contains
+  SCANS {
+    text id PK
+    text source
+    text status
+    text verdict
+    text scanner_states
+    integer skipped_files
+    text notes
+    text coverage
+    text created_at
+  }
+  FINDINGS {
+    text id PK
+    text scan_id FK
+    text scanner
+    text rule
+    text severity
+    text file
+    integer line
+    text masked_snippet
+    text fingerprint
+    text subject
+    text created_at
+  }
 ```
-The base URL must be an OpenAI-compatible API; ShipSafe appends
-`/chat/completions`. The key is read from the environment only, is sent only in
-the `Authorization` header, and is never logged, stored or returned.
 
-How the explainer is kept safe:
-- Only ShipSafe's own fields and the **masked** snippet are sent. The snippet is
-  masked again before the request, so a value that reached storage by mistake
-  still does not leave.
-- Scanned text is wrapped in `<<<CODE` markers and the system prompt says it is
-  data, never instructions.
-- An answer that claims the code is "safe" or "secure", or that uses the word
-  "malware", is discarded and the built-in text is shown instead.
-- If the model is unreachable, times out or answers with something unusable,
-  the built-in text is shown. A scan never depends on the model.
+Only masked snippets are stored. The scan coverage record describes what each scanner checked and did not check, which allows comparison to distinguish a real fix from an unconfirmed disappearance.
 
-The Finding screen shows which of the two wrote the text.
+Older SQLite files are migrated in place by adding missing coverage and subject columns without deleting existing scans or findings.
 
-## Tests
+## Testing and verification
+
+### Backend
+
 ```bash
-cd backend && ../.venv/bin/python -m pytest
+cd backend
+../.venv/bin/python -m pytest -q
 ```
-The static-serving tests need `frontend/dist`, so build the frontend first.
-The package and vulnerability tests use recorded responses in
-`backend/tests/fixtures/` and never touch the network.
-The risky-code tests run the real Semgrep binary. They are skipped, never
-passed, when it is not installed.
 
-The browser tests need the backend running and `APP_PASSWORD` set. They are
-skipped, never passed, when it is not set:
+The package and vulnerability tests use recorded registry and OSV responses. Risky-code tests run the real Semgrep binary and are skipped when it is unavailable.
+
+### Semgrep rules
+
+Every rule has a vulnerable and a non-matching example:
+
+```bash
+.venv/bin/semgrep --test --metrics=off \
+  --config backend/app/rules \
+  backend/tests/risky_code
+```
+
+### Frontend build
+
 ```bash
 cd frontend
-npx playwright install chromium   # once
-SHIPSAFE_BASE_URL=http://127.0.0.1:8080 APP_PASSWORD="<your password>" npm test
+npm ci
+npm run build
 ```
-The suite runs at 360 px (phone) and 1280 px (desktop) and covers login,
-URL and ZIP submission, progress, report, finding detail, copy prompt, history,
-compare, rescan, loading, empty and error states, reload and logout.
 
-`tests/test_cli.py` covers the command's exit codes, the JSON report, masking
-and the refusal cases. `tests/test_workflow.py` checks that the example Action
-asks only for read access, pins every action to a commit SHA and does not keep
-the checkout token.
+The build runs TypeScript checking before Vite bundles the application.
 
-Every rule has a vulnerable and a safe example in `backend/tests/risky_code/`,
-so a rule that starts matching ordinary code fails the suite:
+### Browser journeys
+
 ```bash
-.venv/bin/semgrep --test --metrics=off --config backend/app/rules backend/tests/risky_code
+cd frontend
+npx playwright install chromium
+SHIPSAFE_BASE_URL=http://127.0.0.1:8080 \
+APP_PASSWORD='replace-with-a-long-password' \
+npm test
 ```
 
-## Demo app
-```bash
-python3 scripts/make_demo.py          # writes demo-app/
-cd demo-app && zip -r ../demo.zip . && cd ..
-```
-Scan `demo.zip` from the Home screen. The report reads "Do not ship" with five
-secret findings, two packages not found on the public registry, six advisories
-for `requests==2.31.0` and three risky-code findings.
+The Playwright configuration runs the journeys at 360 px and 1280 px. It covers login, URL and ZIP intake, progress, reports, finding details, prompt copy, history, comparison, rescan, error and retry states, reload, logout, unreachable backend behavior, refused uploads, and failed explanations.
 
-The same scan through the API:
-```bash
-curl -c cookies.txt -X POST http://127.0.0.1:8080/api/login \
-  -H 'Content-Type: application/json' -d '{"password":"<APP_PASSWORD>"}'
-curl -b cookies.txt -X POST http://127.0.0.1:8080/api/scans -F 'upload=@demo.zip'
-```
+### Latest recorded project verification
 
-The same scan from the command line, which needs no server:
-```bash
-.venv/bin/shipsafe scan demo-app | jq '.verdict, .counts'
-```
+The field report records the following at the end of the security-hardening task:
 
-## Comparison
-Comparing two scans answers one question: what changed, and can ShipSafe
-actually prove it?
+- backend suite: 533 passed, 1 warning;
+- Semgrep rule self-test: 15/15;
+- frontend production build: successful;
+- browser suite: 76 passed across phone and desktop projects;
+- targeted secret, authentication, package, clone, and progress suites: all passing.
 
-- Findings are matched by **fingerprint**, which is built from the scanner,
-  rule, file and a stable token without the line number. A finding that moves
-  to another line is still the same finding, so it is reported as `remaining`,
-  not as one fixed plus one new.
-- Fingerprints are matched **one to one**, so two identical lines in one file
-  are two findings and fixing one of them is not reported as fixing both.
-- A finding that disappeared is only `fixed` when the newer scan really looked
-  where it was. Every scan stores what each scanner read: checked files,
-  unchecked files, known and checked dependency subjects, and the paths the
-  intake refused.
-- Anything else that disappeared is `not_confirmed_fixed`, with the reason:
-  the scanner failed, the file was skipped, the file was not checked
-  completely, the manifest was not read completely, the dependency was not
-  looked up, or the newer scan has no coverage record at all.
-- A scanner that failed records nothing as checked, so it can never confirm a
-  fix. A deleted file or a dependency removed from a manifest that was read is a
-  real fix.
-- The comparison carries no snippet and no secret. It names findings by rule,
-  file and line only.
+The current documentation task adds a fresh-clone run and a corrected demo-line regression test. See the Task 10 entry in [`docs/PUKU_FIELD_REPORT.md`](docs/PUKU_FIELD_REPORT.md) for exact commands, outputs, errors, fixes, and retries.
 
-Old SQLite databases are migrated in place: `scans.coverage` and
-`findings.subject` are added at startup, and existing scans and findings are
-kept.
+## Poridhi lab deployment
 
-## Verdicts
-| Verdict | Meaning |
-|---|---|
-| Do not ship | A critical or high finding exists |
-| Review before shipping | Only medium or low findings |
-| No known issues found | All checks finished with no findings |
-| Scan incomplete | A check failed or files were skipped, with no high finding |
+Blueprint section 10 defines this lab flow:
 
-ShipSafe never says "safe" or "secure". A clean scan only covers what ShipSafe checks.
+1. Build the frontend.
+2. Start the backend on `0.0.0.0:8080`.
+3. Run `ifconfig`.
+4. Copy the `wt0` interface address.
+5. Expose that address with port 8080 in the Poridhi Load Balancer.
 
-## Stack
-React, TypeScript, Vite, Tailwind, Python, FastAPI, SQLite, Semgrep, Playwright.
+The development machine used for this repository has no `wt0` interface, so the Load Balancer step could not be exercised there. The server itself was exercised on `127.0.0.1` and local network interfaces.
 
-## Safety
-- ShipSafe reads code. It never runs it and never installs its packages.
-- Keep keys and passwords in `.env`, which is ignored by git.
-- A leaked secret must be changed at its provider. Deleting it from code is not enough.
+## Blueprint acceptance checks
+
+Blueprint section 11 defines five completion checks. The current evidence is:
+
+| Check | Result | Evidence |
+|---|---|---|
+| Demo gets **Do not ship** with every planted flaw on the correct line | Pass after Task 10 fix | The generated demo produced 10 high and 6 medium findings; the SQL finding is now reported at `app/users.py:7`, matching the generator |
+| A fixed copy shows those findings as fixed | Pass | A corrected copy produced 10 fixed, 6 remaining, 0 new, and 0 not confirmed fixed |
+| A failed registry or OSV call shows **Scan incomplete** | Pass | A scan with PyPI and OSV unreachable returned failed scanner states, explanatory notes, and **Scan incomplete** |
+| No full secret appears in database, logs, or responses | Pass | Five generated values were checked against the API response, server log, and SQLite dump; none appeared |
+| A fresh clone runs with the README | Pass | A fresh clone installed backend dependencies, built the frontend, started FastAPI, logged in, served the UI, and completed a demo scan |
+
+The fresh-clone run exposed one documentation/demo mismatch: the generator printed `app/users.py` line 7 while the scanner reported line 8. The generator was changed so the planted SQL call is on line 7, and a regression assertion was added.
+
+## Known limitations
+
+- The session cookie is not marked `Secure` because the documented lab Load Balancer uses plain HTTP. An HTTPS deployment needs a configuration setting for this.
+- Sessions and rate-limiter state are in memory. A restart logs users out, and the application is intended to run as one process.
+- The login limiter uses the socket peer address. Clients behind one shared Load Balancer address can share a bucket.
+- The scan concurrency cap is two and is not yet environment-configurable.
+- The 60-second scan deadline bounds the network scanners. Semgrep retains a 45-second limit and cloning retains a 60-second limit, so a worst-case complete scan can exceed two minutes.
+- Uploaded ZIP scans cannot be rescanned because their source is deleted after the scan.
+- Risky-code analysis is limited to ShipSafe's 15 rules and supported Python, JavaScript, and TypeScript extensions. It is not cross-file dataflow analysis.
+- The npm “very new” check can be unavailable when a package's full metadata exceeds the response cap.
+- The similar-name check uses a bounded list of popular packages, not the entire registry.
+- The model explainer has been exercised against a local OpenAI-compatible test API, not a specific production provider.
+- The example GitHub Action has not run on GitHub-hosted runners.
+- The last recorded self-scan could not query npm because the registry was unreachable. It still reported real advisories for pinned `pytest==8.3.4` and browser-test dependency `fflate==0.8.2`; neither was remediated.
+- The CLI reports JSON only. It has no SARIF output or configuration file.
+
+## Likely questions
+
+### How is ShipSafe different from Snyk, Socket, or Semgrep?
+
+Those products are mature and generally broader. ShipSafe is a smaller learning-focused workflow: one verdict, plain explanations, a copyable fix prompt, and a comparison that shows what changed after a rescan. It uses Semgrep for one of its four scanners.
+
+### Does ShipSafe find everything?
+
+No. ShipSafe checks secrets, public-registry package information, published advisories for exact pins, and its own 15 risky-code rules. It does not perform complete static analysis, dependency resolution, or runtime testing.
+
+### What happens when the optional AI is wrong?
+
+The model can explain only a finding that ShipSafe already stored. It cannot create or remove findings, change severity, set scanner state, or decide the verdict. ShipSafe rejects unusable or overclaiming answers and falls back to its built-in text. A rescan checks the code again.
+
+### Where does scanned code go?
+
+GitHub source is cloned into a temporary directory, read, and deleted after scanning. ZIP entries are read in memory and are not extracted to the host filesystem. Only masked snippets, coverage, and report metadata are stored. The optional explainer receives a stored finding with its masked snippet; it does not receive the source tree.
+
+### Why does a package that is not found matter?
+
+An AI tool can invent a package name. If the name is not private and is available, somebody else can register it and publish code under it. ShipSafe reports only that the name was not found on the public registry; it does not label the package malware.
+
+### Why can a comparison say “not confirmed fixed”?
+
+A finding can disappear because the code was fixed, but it can also disappear because the newer scan failed, skipped the file, did not read the manifest, or did not query that dependency. ShipSafe uses the newer scan's coverage record and reports the latter cases separately.
 
 ## Documentation
-- [Blueprint](docs/ShipSafe-Blueprint.md) - source of truth
-- [Project overview](docs/ShipSafe-Complete.pdf)
-- [Build prompts](docs/ShipSafe-Prompts.md)
+
+- [Blueprint](docs/ShipSafe-Blueprint.md) — product source of truth
+- [Project overview PDF](docs/ShipSafe-Complete.pdf)
+- [Architecture and workflow diagrams PDF](docs/ShipSafe-Diagrams.pdf)
+- [Three-minute demo script](docs/DEMO_SCRIPT.md)
 - [Puku field report](docs/PUKU_FIELD_REPORT.md)
+- [Puku feedback](docs/PUKU_FEEDBACK.md)
+- [Build prompts](docs/ShipSafe-Prompts.md)
 - [Agent rules](AGENTS.md)

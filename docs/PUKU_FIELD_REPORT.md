@@ -1164,3 +1164,156 @@ The report itself holds no raw secret: no private key header, no `AKIA`, no
   unreachable from this machine. A run with network access would also report
   `packages`.
 - The two real advisories above (`pytest`, `fflate`) were not fixed.
+
+---
+
+## Task 10 - Fresh-clone acceptance, professional documentation, diagrams, and demo materials
+
+**Model:** Claude Opus 4.8
+
+**What was asked**
+Work from blueprint sections 10 to 13. Test from a fresh clone. Report every item
+in blueprint section 11 as pass or fail with evidence. Write the main README,
+`docs/DEMO_SCRIPT.md`, and `docs/PUKU_FEEDBACK.md` based only on the field
+report. Run the tests, actually try the feature, fix failures, add this entry,
+commit, and push to `origin main`. Include professional project documentation
+and all project diagrams in a white-background PDF.
+
+**What was built**
+- Rewrote `README.md` as the complete project guide: product flow, scanners,
+  architecture, scan and verdict flows, comparison, explainer, safety model,
+  technology, layout, setup, configuration, demo, CLI, GitHub Action, API, data
+  model, verification, lab deployment, section 11 results, and limitations.
+- Added seven Mermaid diagrams to the README and generated
+  `docs/ShipSafe-Diagrams.pdf`, an eight-page A4 landscape, white-background
+  print edition. `docs/ShipSafe-Diagrams.html` is the printable source.
+- Added `docs/DEMO_SCRIPT.md`, a timed three-minute script that uses only
+  recorded behavior, includes failure cases, and lists claims the presenter must
+  not make.
+- Added `docs/PUKU_FEEDBACK.md`, derived only from this field report. It
+  separates observed behavior from suggested improvements.
+- Corrected `scripts/make_demo.py` so the string-built SQL call is generated on
+  `app/users.py` line 7, the line the generator prints. Added an assertion to
+  `backend/tests/test_clone_and_demo.py` that the call and query are on that
+  documented line.
+
+**Method**
+- Cloned `origin/main` into a new directory and checked out the same commit as
+  the working repository (`e124a7e`).
+- Created a new Python virtual environment and installed the pinned server,
+  test, and Semgrep dependencies exactly as documented.
+- Ran `npm ci` and `npm run build` in the fresh clone.
+- Started the fresh-clone backend, checked health, logged in, generated the demo,
+  scanned it through the real API, created a corrected copy, scanned it, and
+  compared the two stored scans.
+- Started a second server with `HTTPS_PROXY` pointed at a closed local port and
+  scanned a project with a pinned Python dependency to exercise registry and
+  OSV failure.
+- Checked the generated secret values against the API response, server log, and
+  a full SQLite dump.
+- Ran the final backend suite, Semgrep rule tests, frontend build, and all
+  browser journeys against the final code.
+- Rendered the diagram PDF to images and inspected a page and a contact sheet.
+
+### Blueprint section 11 results
+
+| Item | Result | Evidence |
+|---|---|---|
+| The demo app gets "Do not ship" with every planted flaw on the correct line | Pass after the line fix below | Fresh-clone scan returned `Do not ship`, 10 high and 6 medium. Every planted file and line matched the generator output, including SQL at `app/users.py:7` after the correction |
+| A fixed copy shows those findings as fixed | Pass | Corrected copy comparison returned `fixed: 10`, `remaining: 6`, `new: 0`, `not_confirmed_fixed: 0`. The ten fixed findings were the five secrets, two risky-code findings, two invented packages, and the hard-coded signing value |
+| A failed registry or OSV call shows "Scan incomplete", never clean | Pass | With PyPI and OSV unreachable, a project containing a pinned dependency returned `packages: failed`, `vulnerabilities: failed`, two explanatory notes, and `Scan incomplete` |
+| No full secret appears in the database, logs, or responses | Pass | Five generated values were checked against the API response, server log, and SQLite `iterdump()`; none appeared. Six finding snippets contained the redaction marker |
+| A fresh clone runs with the README | Pass | A new clone installed dependencies, built the frontend, started FastAPI, served `/api/health` with `frontend_built: true`, logged in, served the UI, and completed the demo and fixed-copy scans |
+
+### What worked
+- The fresh clone was created successfully from `origin/main` and contained a
+  clean `main` branch at `e124a7e`.
+- The documented dependency sequence completed. Semgrep initially upgraded
+  `starlette` and `pydantic`, and the documented re-pin restored the versions
+  FastAPI 0.115.6 accepts.
+- `npm ci` installed 47 packages. `npm run build` passed TypeScript checking and
+  Vite built 27 modules.
+- The fresh server returned health status, accepted login, and served the built
+  application.
+- The original demo scan returned `Do not ship`, 10 high and 6 medium findings,
+  with all four scanners `ok`.
+- The corrected copy returned `Review before shipping`, 0 high and 6 medium
+  findings. Comparison returned 10 fixed and 6 remaining.
+- The unreachable-registry scan returned `Scan incomplete`, not a clean verdict.
+- No full generated secret appeared in the API response, server log, or SQLite.
+- Final backend suite: 533 passed, 1 warning, process exit 0.
+- Semgrep rule self-test: 15/15, process exit 0.
+- Final frontend build: TypeScript check and Vite build succeeded.
+- Final browser suite against the current code: 76 passed across `phone-360`
+  and `desktop`, process exit 0.
+- The diagram PDF was generated as an eight-page A4 landscape PDF. Rendered
+  pages showed a white background and all seven diagram pages plus the title
+  page.
+
+### Errors
+1. The first fresh-clone demo scan reported `python-sql-string-building` at
+   `app/users.py:8`, while `scripts/make_demo.py` printed line 7. The source
+   generator had the query on one line and the database call on the next. The
+   scanner was correct about the generated source; the generator and its printed
+   expectation disagreed.
+2. The first attempt to build an offline ZIP with `zip -q /tmp/offline-failure.zip .`
+   failed with `zip error: Nothing to do!` because the command ran from the
+   wrong directory context. The archive was rebuilt with the two files named.
+3. The first clean offline project had no dependency manifest, so the package
+   and vulnerability scanners had nothing to query. It returned
+   `No known issues found`, which was correct for that input and did not test a
+   failed registry call. A second input with `requests==2.31.0` exercised the
+   intended failure path.
+4. Headless Chrome printed a DBus portal warning while generating the PDF. The
+   PDF was still written and inspected; the warning did not affect the output.
+5. Reading a rendered preview from `/tmp` was outside the active workspace. The
+   image was copied into the ignored frontend test-results directory and then
+   inspected.
+
+### Fixes
+1. Changed the generated `app/users.py` so the string-built query is passed
+   directly to `connection.execute()` on line 7. Added a regression assertion
+   for the query and call on that line. A regenerated scan then reported
+   `python-sql-string-building` at `app/users.py:7`.
+2. Rebuilt the ZIP by naming `requirements.txt` and `app.py`.
+3. Used a project with a pinned dependency for the failed-registry check. The
+   resulting `Scan incomplete` is recorded above.
+4. No code change. The generated PDF was checked with `file`, `pdfinfo`, and
+   rendered previews.
+5. No repository source change. The preview location was only used for visual
+   verification and is ignored by Git.
+
+### Retries
+- Fresh-clone backend installation: one run; the documented three commands
+  completed.
+- Fresh-clone frontend install and build: one run, successful.
+- Demo scan: one run before the line correction and one scan of a regenerated
+  demo after the correction.
+- Fixed-copy scan and comparison: one run each.
+- Failed-registry scan: two inputs; the first did not exercise a registry
+  because it had no manifest, and the second did.
+- `tests/test_clone_and_demo.py`: one targeted run after the generator change,
+  22 passed.
+- Full backend suite: one final run after all code and test changes, 533 passed.
+- Semgrep rule tests: one final run, 15/15.
+- Frontend build: one final run, successful.
+- Browser suite: one final run against port 8107, 76 passed.
+- Diagram PDF: one generation run, followed by page rendering and visual
+  inspection.
+
+### Not done, or worth knowing
+- The Poridhi Load Balancer step in blueprint section 10 could not be exercised
+  because this machine has no `wt0` interface. The README keeps the blueprint
+  flow and states that it was not observed here.
+- The fresh-clone acceptance was run on the existing `origin/main` commit before
+  the documentation commit. The README, demo script, feedback, diagram files,
+  generator correction, and test change are in the commit created after these
+  checks.
+- The fixed-copy comparison retained six advisories for the pinned `requests`
+  version. OSV data can change, so a later demo may show a different remaining
+  count.
+- The PDF is a static print edition of the README diagrams. The README's Mermaid
+  blocks remain the editable diagram source.
+- The GitHub Action was not run on GitHub-hosted runners in this task.
+- The real `pytest==8.3.4` and `fflate==0.8.2` advisories recorded in Task 9
+  were not remediated.

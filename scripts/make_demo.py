@@ -65,8 +65,7 @@ def build_files(password: str, api_key: str) -> dict[str, str]:
             "\n"
             "\n"
             "def find_user(connection: sqlite3.Connection, username: str):\n"
-            '    query = "SELECT id, email FROM users WHERE username = \'" + username + "\'"\n'
-            "    return connection.execute(query).fetchall()\n"
+            '    return connection.execute("SELECT id, email FROM users WHERE username = \'" + username + "\'").fetchall()\n'
         ),
         "app/report.py": (
             '"""Report export that shells out with user input."""\n'

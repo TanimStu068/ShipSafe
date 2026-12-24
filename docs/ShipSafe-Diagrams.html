@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ShipSafe diagrams</title>
+<style>
+  @page { size: A4 landscape; margin: 14mm; }
+  * { box-sizing: border-box; }
+  body { margin: 0; color: #111827; background: #fff; font: 15px/1.45 Arial, sans-serif; }
+  h1 { margin: 0 0 6mm; font-size: 26px; }
+  h2 { margin: 0 0 5mm; font-size: 20px; }
+  p { margin: 0 0 5mm; color: #374151; }
+  section { page-break-after: always; min-height: 170mm; }
+  section:last-child { page-break-after: auto; }
+  .flow { display: flex; align-items: center; justify-content: center; gap: 9px; margin: 12mm 0; }
+  .column { display: flex; flex-direction: column; align-items: center; gap: 9px; }
+  .box { min-width: 34mm; max-width: 48mm; padding: 10px 12px; border: 2px solid #1f2937; border-radius: 7px; text-align: center; background: #fff; font-weight: 700; }
+  .box small { display: block; margin-top: 3px; font-weight: 400; color: #4b5563; }
+  .decision { border-radius: 18px; border-style: dashed; }
+  .terminal { border-width: 3px; }
+  .arrow { font-size: 24px; font-weight: 700; }
+  .label { font-size: 12px; color: #4b5563; text-align: center; }
+  .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 9px; margin-top: 12mm; }
+  .grid .box { max-width: none; }
+  .sequence { width: 100%; border-collapse: collapse; margin-top: 8mm; }
+  .sequence th, .sequence td { border: 1px solid #6b7280; padding: 9px; text-align: center; vertical-align: middle; }
+  .sequence th { background: #f3f4f6; }
+  .entity { width: 78%; margin: 10mm auto; border: 2px solid #1f2937; }
+  .entity h3 { margin: 0; padding: 8px; text-align: center; background: #f3f4f6; border-bottom: 2px solid #1f2937; }
+  .entity ul { margin: 0; padding: 10px 26px; }
+  .relation { text-align: center; font-size: 24px; font-weight: 700; }
+  .note { border-left: 4px solid #1f2937; padding: 8px 12px; background: #f9fafb; }
+</style>
+</head>
+<body>
+<h1>ShipSafe architecture and workflow diagrams</h1>
+<p>White-background print edition of the seven diagrams in the project README. The README contains the Mermaid source for each diagram.</p>
+
+<section>
+<h2>1. System architecture</h2>
+<div class="flow">
+  <div class="box terminal">Browser<br>CLI<br>GitHub Action</div><div class="arrow">→</div>
+  <div class="column">
+    <div class="box">FastAPI application<small>API, static frontend, auth</small></div>
+    <div class="box">GitHub and ZIP intake<small>bounded source tree</small></div>
+  </div><div class="arrow">→</div>
+  <div class="column">
+    <div class="box">Secrets</div>
+    <div class="box">Packages<small>npm and PyPI</small></div>
+    <div class="box">Vulnerabilities<small>OSV</small></div>
+    <div class="box">Risky code<small>ShipSafe Semgrep rules</small></div>
+  </div><div class="arrow">→</div>
+  <div class="column">
+    <div class="box">Masked findings and coverage</div>
+    <div class="box">Verdict engine</div>
+    <div class="box terminal">SQLite</div>
+  </div>
+</div>
+<div class="flow"><div class="box">Stored finding</div><div class="arrow">→</div><div class="box">Optional explainer</div><div class="arrow">→</div><div class="box">OpenAI-compatible model API</div></div>
+</section>
+
+<section>
+<h2>2. Scan sequence</h2>
+<table class="sequence">
+<tr><th>Step</th><th>Client</th><th>FastAPI</th><th>Intake</th><th>Scanners</th><th>SQLite</th></tr>
+<tr><td>1</td><td>POST URL or ZIP</td><td>Check session and capacity</td><td></td><td></td><td></td></tr>
+<tr><td>2</td><td></td><td>Submit source</td><td>Validate and read</td><td></td><td></td></tr>
+<tr><td>3</td><td></td><td>Receive source tree</td><td>Return tree or refusal</td><td></td><td></td></tr>
+<tr><td>4</td><td></td><td>Run scan</td><td></td><td>Findings, states, notes, coverage</td><td></td></tr>
+<tr><td>5</td><td></td><td>Apply verdict rules</td><td></td><td></td><td>Store masked report</td></tr>
+<tr><td>6</td><td>Receive report</td><td>Return report</td><td></td><td></td><td></td></tr>
+</table>
+</section>
+
+<section>
+<h2>3. Verdict decision flow</h2>
+<div class="flow">
+  <div class="box terminal">Scanner results</div><div class="arrow">→</div>
+  <div class="box decision">Critical or high finding?</div><div class="arrow">→</div>
+  <div class="column">
+    <div class="box terminal">Do not ship</div>
+    <div class="box decision">Every scanner finished and no files skipped?</div>
+    <div class="box decision">Any finding?</div>
+  </div><div class="arrow">→</div>
+  <div class="column">
+    <div class="box terminal">Scan incomplete</div>
+    <div class="box terminal">Review before shipping</div>
+    <div class="box terminal">No known issues found</div>
+  </div>
+</div>
+<p class="note">A critical or high finding outranks incompleteness. A failed scanner or skipped file never produces “No known issues found”.</p>
+</section>
+
+<section>
+<h2>4. Comparison flow</h2>
+<div class="flow">
+  <div class="column"><div class="box">Older scan</div><div class="box">Newer scan</div><div class="box">Newer coverage</div></div>
+  <div class="arrow">→</div><div class="box">One-to-one fingerprint matching</div><div class="arrow">→</div>
+  <div class="grid">
+    <div class="box terminal">Fixed<small>gone and checked</small></div>
+    <div class="box terminal">Remaining<small>still present</small></div>
+    <div class="box terminal">New<small>not in older scan</small></div>
+    <div class="box terminal">Not confirmed fixed<small>not checked again</small></div>
+  </div>
+</div>
+</section>
+
+<section>
+<h2>5. Optional explainer</h2>
+<div class="flow">
+  <div class="box terminal">Stored finding</div><div class="arrow">→</div>
+  <div class="box">Mask snippet again</div><div class="arrow">→</div>
+  <div class="box">Wrap code as data</div><div class="arrow">→</div>
+  <div class="box">Optional model API</div><div class="arrow">→</div>
+  <div class="box decision">Answer usable?</div><div class="arrow">→</div>
+  <div class="column"><div class="box terminal">Model text</div><div class="box terminal">ShipSafe built-in text</div></div>
+</div>
+<p class="note">The explainer can write prose for an existing finding. It cannot alter findings, counts, scanner states, coverage, or the verdict.</p>
+</section>
+
+<section>
+<h2>6. Safety boundary</h2>
+<div class="flow">
+  <div class="box terminal">Untrusted repository or ZIP</div><div class="arrow">→</div>
+  <div class="box">Validate source and limits</div><div class="arrow">→</div>
+  <div class="box">Read files as data</div><div class="arrow">→</div>
+  <div class="column">
+    <div class="box">Never execute or install</div>
+    <div class="box">Use only ShipSafe rules</div>
+    <div class="box">Mask every detected secret</div>
+  </div><div class="arrow">→</div>
+  <div class="column"><div class="box">Store masked snippets</div><div class="box">Return masked findings</div><div class="box terminal">Render source as text</div></div>
+</div>
+</section>
+
+<section>
+<h2>7. Data model</h2>
+<div class="entity"><h3>scans</h3><ul><li>id — primary key</li><li>source</li><li>status</li><li>verdict</li><li>scanner_states</li><li>skipped_files</li><li>notes</li><li>coverage</li><li>created_at</li></ul></div>
+<div class="relation">1 scan ─────── 0..many findings</div>
+<div class="entity"><h3>findings</h3><ul><li>id — primary key</li><li>scan_id — foreign key</li><li>scanner, rule, severity</li><li>file, line</li><li>masked_snippet</li><li>fingerprint, subject</li><li>created_at</li></ul></div>
+</section>
+</body>
+</html>
