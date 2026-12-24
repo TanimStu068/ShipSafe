@@ -1,0 +1,211 @@
+"""SQLite storage for scans and findings (blueprint section 7).
+
+The blueprint lists the columns for ``scans`` and ``findings``. Three extra
+columns are added because the verdict rules need them and the blueprint's
+tables have nowhere to put them: ``scanner_states``, ``skipped_files`` and
+``notes`` on ``scans``, and ``created_at`` on ``findings``. This deviation is
+recorded in docs/PUKU_FIELD_REPORT.md.
+
+Only masked snippets are written. Nothing here stores a raw secret, and no
+value from the scanned project is ever interpolated into SQL.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .models import Finding, ScannerName, ScannerState, Severity, Verdict
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS scans (
+    id TEXT PRIMARY KEY,
+    source TEXT NOT NULL,
+    status TEXT NOT NULL,
+    verdict TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    scanner_states TEXT NOT NULL DEFAULT '{}',
+    skipped_files INTEGER NOT NULL DEFAULT 0,
+    notes TEXT NOT NULL DEFAULT '[]'
+);
+CREATE TABLE IF NOT EXISTS findings (
+    id TEXT PRIMARY KEY,
+    scan_id TEXT NOT NULL REFERENCES scans(id) ON DELETE CASCADE,
+    scanner TEXT NOT NULL,
+    rule TEXT NOT NULL,
+    severity TEXT NOT NULL,
+    file TEXT NOT NULL,
+    line INTEGER NOT NULL,
+    masked_snippet TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS findings_scan_id ON findings(scan_id);
+CREATE INDEX IF NOT EXISTS scans_created_at ON scans(created_at DESC);
+"""
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+class ScanStore:
+    """Thread-safe wrapper around one SQLite file."""
+
+    def __init__(self, path: Path) -> None:
+        self._path = Path(path)
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+        self._connection = sqlite3.connect(self._path, check_same_thread=False)
+        self._connection.row_factory = sqlite3.Row
+        with self._lock:
+            self._connection.execute("PRAGMA foreign_keys = ON")
+            self._connection.execute("PRAGMA journal_mode = WAL")
+            self._connection.executescript(SCHEMA)
+            self._connection.commit()
+
+    def close(self) -> None:
+        with self._lock:
+            self._connection.close()
+
+    def create_scan(
+        self,
+        source: str,
+        status: str,
+        verdict: Verdict,
+        findings: list[Finding],
+        scanner_states: dict[str, ScannerState],
+        skipped_files: int,
+        notes: list[str],
+    ) -> str:
+        scan_id = uuid.uuid4().hex
+        created_at = _now()
+        with self._lock:
+            self._connection.execute(
+                """
+                INSERT INTO scans
+                    (id, source, status, verdict, created_at, scanner_states, skipped_files, notes)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    scan_id,
+                    source,
+                    status,
+                    verdict.value,
+                    created_at,
+                    json.dumps({name: state.value for name, state in scanner_states.items()}),
+                    skipped_files,
+                    json.dumps(notes),
+                ),
+            )
+            self._connection.executemany(
+                """
+                INSERT INTO findings
+                    (id, scan_id, scanner, rule, severity, file, line, masked_snippet, fingerprint, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (
+                        uuid.uuid4().hex,
+                        scan_id,
+                        finding.scanner.value,
+                        finding.rule,
+                        finding.severity.value,
+                        finding.file,
+                        finding.line,
+                        finding.masked_snippet,
+                        finding.fingerprint,
+                        created_at,
+                    )
+                    for finding in findings
+                ],
+            )
+            self._connection.commit()
+        return scan_id
+
+    def get_scan(self, scan_id: str) -> dict[str, object] | None:
+        with self._lock:
+            row = self._connection.execute(
+                "SELECT * FROM scans WHERE id = ?", (scan_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            finding_rows = self._connection.execute(
+                """
+                SELECT * FROM findings WHERE scan_id = ?
+                ORDER BY CASE severity
+                    WHEN 'critical' THEN 0
+                    WHEN 'high' THEN 1
+                    WHEN 'medium' THEN 2
+                    ELSE 3 END, file, line, rule
+                """,
+                (scan_id,),
+            ).fetchall()
+        return _scan_dict(row, finding_rows)
+
+    def list_history(self, limit: int = 50) -> list[dict[str, object]]:
+        with self._lock:
+            rows = self._connection.execute(
+                """
+                SELECT s.*, COUNT(f.id) AS finding_count
+                FROM scans s LEFT JOIN findings f ON f.scan_id = s.id
+                GROUP BY s.id ORDER BY s.created_at DESC LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        return [
+            {
+                "id": row["id"],
+                "source": row["source"],
+                "status": row["status"],
+                "verdict": row["verdict"],
+                "created_at": row["created_at"],
+                "finding_count": row["finding_count"],
+            }
+            for row in rows
+        ]
+
+
+def _scan_dict(row: sqlite3.Row, finding_rows: list[sqlite3.Row]) -> dict[str, object]:
+    counts = {"critical": 0, "high": 0, "medium": 0, "low": 0}
+    findings: list[dict[str, object]] = []
+    for item in finding_rows:
+        severity = item["severity"]
+        if severity in counts:
+            counts[severity] += 1
+        findings.append(
+            {
+                "id": item["id"],
+                "scanner": item["scanner"],
+                "rule": item["rule"],
+                "severity": severity,
+                "file": item["file"],
+                "line": item["line"],
+                "masked_snippet": item["masked_snippet"],
+                "fingerprint": item["fingerprint"],
+            }
+        )
+    return {
+        "id": row["id"],
+        "source": row["source"],
+        "status": row["status"],
+        "verdict": row["verdict"],
+        "created_at": row["created_at"],
+        "scanner_states": json.loads(row["scanner_states"]),
+        "skipped_files": row["skipped_files"],
+        "notes": json.loads(row["notes"]),
+        "counts": counts,
+        "findings": findings,
+    }
+
+
+def severity_from_text(value: str) -> Severity:
+    return Severity(value)
+
+
+def scanner_from_text(value: str) -> ScannerName:
+    return ScannerName(value)

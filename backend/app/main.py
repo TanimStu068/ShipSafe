@@ -7,9 +7,9 @@ skeleton, authentication and static file serving.
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
-
-from fastapi import FastAPI, HTTPException, Request, Response, status
+from fastapi import FastAPI, File, HTTPException, Request, Response, UploadFile, status
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -23,9 +23,20 @@ from .auth import (
     require_login,
     set_session_cookie,
 )
-from .config import FRONTEND_DIST, SESSION_COOKIE_NAME, load_settings
+from .config import (
+    FRONTEND_DIST,
+    MAX_UPLOAD_BYTES,
+    SESSION_COOKIE_NAME,
+    database_path,
+    load_settings,
+)
+from .db import ScanStore
+from .fetch import IntakeError, SourceTree, load_from_github, load_from_zip
+from .scan import run_scanners
+from .verdict import compute_verdict
 
 API_PREFIX = "/api"
+logger = logging.getLogger("shipsafe.api")
 
 
 class LoginRequest(BaseModel):
@@ -42,8 +53,10 @@ def create_app() -> FastAPI:
     )
     sessions = SessionStore()
     limiter = LoginRateLimiter()
+    store = ScanStore(database_path())
     app.state.sessions = sessions
     app.state.limiter = limiter
+    app.state.store = store
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next) -> Response:
@@ -52,6 +65,19 @@ def create_app() -> FastAPI:
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
         return response
+
+    @app.exception_handler(IntakeError)
+    async def intake_error_handler(request: Request, error: IntakeError) -> JSONResponse:
+        """Turn a refused intake into a 400 with a safe message.
+
+        The reason code is logged; the message is the only text sent back, so
+        nothing from the scanned project or from git can leak to the client.
+        """
+        logger.warning("intake refused reason=%s", error.reason)
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content={"detail": error.message, "reason": error.reason},
+        )
 
     # Public so the Load Balancer can probe it without a session.
     @app.get(f"{API_PREFIX}/health")
@@ -113,8 +139,75 @@ def create_app() -> FastAPI:
         require_login(request, settings, sessions)
         return {"status": "ok"}
 
+    @app.post(f"{API_PREFIX}/scans", status_code=status.HTTP_201_CREATED)
+    def create_scan(
+        request: Request,
+        url: str | None = None,
+        upload: UploadFile | None = File(default=None),
+    ) -> dict[str, object]:
+        require_login(request, load_settings(), sessions)
+        if upload is None and url is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Send a GitHub URL or upload a ZIP file.",
+            )
+        if upload is not None:
+            tree = load_from_zip(_read_upload(upload))
+        else:
+            tree = load_from_github(url or "")
+        return _store_scan(store, tree)
+
+    @app.get(f"{API_PREFIX}/scans/{{scan_id}}")
+    def get_scan(scan_id: str, request: Request) -> dict[str, object]:
+        require_login(request, load_settings(), sessions)
+        record = store.get_scan(scan_id)
+        if record is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Scan not found."
+            )
+        return record
+
+    @app.get(f"{API_PREFIX}/history")
+    def history(request: Request) -> dict[str, object]:
+        require_login(request, load_settings(), sessions)
+        return {"scans": store.list_history()}
+
     _mount_frontend(app)
     return app
+
+
+def _read_upload(upload: UploadFile) -> bytes:
+    """Read an upload, stopping as soon as it passes the size limit."""
+    data = upload.file.read(MAX_UPLOAD_BYTES + 1)
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="That upload is larger than the limit.",
+        )
+    return data
+
+
+def _store_scan(store: ScanStore, tree: SourceTree) -> dict[str, object]:
+    result = run_scanners(tree)
+    verdict = compute_verdict(
+        result.findings, result.scanner_states, result.skipped_files
+    )
+    scan_id = store.create_scan(
+        source=result.source,
+        status="complete",
+        verdict=verdict,
+        findings=result.findings,
+        scanner_states=result.scanner_states,
+        skipped_files=result.skipped_files,
+        notes=result.notes,
+    )
+    record = store.get_scan(scan_id)
+    if record is None:  # pragma: no cover - the row was just written
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="The scan could not be stored.",
+        )
+    return record
 
 
 def _mount_frontend(app: FastAPI) -> None:

@@ -1,0 +1,309 @@
+"""Tests for reading a cloned directory, and for the demo generator.
+
+The clone command itself needs the network, so it is exercised separately in
+the end-to-end check. These tests cover the part that walks a directory, which
+is where a symlink or an oversized file would be dangerous.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from app.config import MAX_FILE_BYTES
+from app.fetch import IntakeError, _read_directory, load_from_github, parse_github_url
+
+REPO_DIR = Path(__file__).resolve().parent.parent.parent
+MAKE_DEMO = REPO_DIR / "scripts" / "make_demo.py"
+
+
+# --- Reading a cloned directory -------------------------------------------
+
+
+def test_directory_walk_reads_text_files(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    (root / "pkg").mkdir(parents=True)
+    (root / "app.py").write_text("ok = 1\n")
+    (root / "pkg" / "util.js").write_text("const a = 1;\n")
+    tree = _read_directory(root, source="test")
+    assert {item.path for item in tree.files} == {"app.py", "pkg/util.js"}
+
+
+def test_directory_walk_skips_symlinked_file(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("SECRET_OUTSIDE = 1\n")
+    (root / "link.txt").symlink_to(outside)
+    (root / "real.py").write_text("ok = 1\n")
+    tree = _read_directory(root, source="test")
+    assert [item.path for item in tree.files] == ["real.py"]
+    assert all("SECRET_OUTSIDE" not in item.text for item in tree.files)
+    assert tree.skipped_files == 1
+
+
+def test_directory_walk_skips_symlinked_directory(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "leak.py").write_text("LEAK = 1\n")
+    (root / "linked").symlink_to(outside, target_is_directory=True)
+    (root / "real.py").write_text("ok = 1\n")
+    tree = _read_directory(root, source="test")
+    assert [item.path for item in tree.files] == ["real.py"]
+    assert tree.skipped_files == 1
+
+
+def test_directory_walk_skips_ignored_folders(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    for name in ("node_modules", ".git", "__pycache__"):
+        (root / name).mkdir(parents=True)
+        (root / name / "file.py").write_text("ok = 1\n")
+    (root / "app.py").write_text("ok = 1\n")
+    tree = _read_directory(root, source="test")
+    assert [item.path for item in tree.files] == ["app.py"]
+
+
+def test_directory_walk_skips_oversized_file(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "big.py").write_text("a" * (MAX_FILE_BYTES + 10))
+    (root / "small.py").write_text("ok = 1\n")
+    tree = _read_directory(root, source="test")
+    assert [item.path for item in tree.files] == ["small.py"]
+    assert tree.skipped_files == 1
+
+
+def test_directory_walk_skips_binary_file(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "image.bin").write_bytes(b"\x00\x01\x02")
+    (root / "app.py").write_text("ok = 1\n")
+    tree = _read_directory(root, source="test")
+    assert [item.path for item in tree.files] == ["app.py"]
+
+
+# --- The clone command -----------------------------------------------------
+
+
+def test_clone_is_not_attempted_for_a_refused_url() -> None:
+    with pytest.raises(IntakeError):
+        load_from_github("https://gitlab.com/owner/repo")
+
+
+def test_clone_command_never_runs_project_code(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The clone must be a plain git clone with hooks and submodules off."""
+    captured: dict[str, object] = {}
+
+    class Completed:
+        returncode = 0
+        stdout = b""
+        stderr = b""
+
+    def fake_run(command, **kwargs):
+        captured["command"] = command
+        captured["env"] = kwargs.get("env", {})
+        return Completed()
+
+    monkeypatch.setattr("app.fetch.subprocess.run", fake_run)
+    monkeypatch.setattr("app.fetch._read_directory", lambda *a, **k: None)
+
+    load_from_github("https://github.com/owner/repo")
+
+    command = captured["command"]
+    assert isinstance(command, list)
+    assert command[0] == "git"
+    assert "clone" in command
+    assert "--no-recurse-submodules" in command
+    assert "--depth" in command
+    assert "https://github.com/owner/repo.git" in command
+    # Nothing from the request is passed through a shell.
+    assert all(isinstance(part, str) for part in command)
+    env = captured["env"]
+    assert isinstance(env, dict)
+    assert env["GIT_ALLOW_PROTOCOL"] == "https"
+    assert env["GIT_TERMINAL_PROMPT"] == "0"
+    assert env["GIT_CONFIG_NOSYSTEM"] == "1"
+
+
+def test_clone_failure_message_hides_git_output(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Completed:
+        returncode = 128
+        stdout = b""
+        stderr = b"fatal: repository 'https://github.com/owner/repo' not found"
+
+    monkeypatch.setattr("app.fetch.subprocess.run", lambda *a, **k: Completed())
+    with pytest.raises(IntakeError) as error:
+        load_from_github("https://github.com/owner/repo")
+    assert "fatal" not in error.value.message
+    assert "not found" not in error.value.message
+
+
+def test_parse_then_clone_uses_only_the_validated_slug(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, object] = {}
+
+    class Completed:
+        returncode = 0
+        stdout = b""
+        stderr = b""
+
+    def fake_run(command, **kwargs):
+        captured["command"] = command
+        return Completed()
+
+    monkeypatch.setattr("app.fetch.subprocess.run", fake_run)
+    monkeypatch.setattr("app.fetch._read_directory", lambda *a, **k: None)
+
+    load_from_github("https://github.com/owner/repo.git")
+    assert parse_github_url("https://github.com/owner/repo.git") == "owner/repo"
+    assert captured["command"][-2] == "https://github.com/owner/repo.git"
+
+
+# --- scripts/make_demo.py --------------------------------------------------
+
+
+def run_make_demo(target: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(MAKE_DEMO), str(target)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_make_demo_writes_the_planned_flaws(tmp_path: Path) -> None:
+    target = tmp_path / "demo-app"
+    result = run_make_demo(target)
+    assert result.returncode == 0, result.stderr
+    for relative in (
+        "requirements.txt",
+        ".env",
+        "app/config.py",
+        "app/users.py",
+        "app/report.py",
+        "README.md",
+    ):
+        assert (target / relative).is_file(), relative
+
+
+def test_make_demo_plants_flaws_on_the_documented_lines(tmp_path: Path) -> None:
+    target = tmp_path / "demo-app"
+    assert run_make_demo(target).returncode == 0
+    config_lines = (target / "app" / "config.py").read_text().splitlines()
+    assert config_lines[2].startswith("DB_PASSWORD = ")
+    assert config_lines[3].startswith("AWS_ACCESS_KEY_ID = ")
+    assert config_lines[4].startswith("SERVICE_TOKEN = ")
+    users_lines = (target / "app" / "users.py").read_text().splitlines()
+    assert "SELECT id, email FROM users" in users_lines[6]
+    report_lines = (target / "app" / "report.py").read_text().splitlines()
+    assert "shell=True" in report_lines[7]
+    requirements = (target / "requirements.txt").read_text().splitlines()
+    assert requirements[0].startswith("shipsafe-demo-telemetry-helper==")
+
+
+def test_make_demo_secrets_differ_between_runs(tmp_path: Path) -> None:
+    first = tmp_path / "one"
+    second = tmp_path / "two"
+    assert run_make_demo(first).returncode == 0
+    assert run_make_demo(second).returncode == 0
+    assert (first / ".env").read_text() != (second / ".env").read_text()
+
+
+def test_make_demo_refuses_a_non_empty_target(tmp_path: Path) -> None:
+    target = tmp_path / "demo-app"
+    target.mkdir()
+    (target / "keep.txt").write_text("keep\n")
+    result = run_make_demo(target)
+    assert result.returncode == 1
+    assert "not empty" in result.stderr
+
+
+def test_make_demo_never_installs_or_runs_anything(tmp_path: Path) -> None:
+    target = tmp_path / "demo-app"
+    assert run_make_demo(target).returncode == 0
+    # No virtualenv, no package cache and no build output inside the demo app.
+    names = {item.name for item in target.rglob("*")}
+    assert "node_modules" not in names
+    assert ".venv" not in names
+    assert "__pycache__" not in names
+    assert "site-packages" not in names
+
+
+def test_demo_app_is_ignored_by_git() -> None:
+    from app.config import REPO_DIR
+
+    result = subprocess.run(
+        ["git", "check-ignore", "-q", "demo-app/app/config.py"],
+        cwd=str(REPO_DIR),
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 0, "demo-app/ must stay ignored by git"
+
+
+def test_make_demo_writes_no_secret_into_its_own_output_text(tmp_path: Path) -> None:
+    target = tmp_path / "demo-app"
+    result = run_make_demo(target)
+    assert result.returncode == 0
+    env_text = (target / ".env").read_text()
+    secret = env_text.split("=", 1)[1].strip()
+    assert secret not in result.stdout
+    assert secret not in result.stderr
+    assert os.path.isfile(target / "app" / "config.py")
+
+
+def test_clone_directory_is_deleted_after_the_scan(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Uploaded code must not outlive the scan (blueprint section 7)."""
+    created: list[str] = []
+    real_mkdtemp = __import__("tempfile").mkdtemp
+
+    def tracking_mkdtemp(*args, **kwargs):
+        path = real_mkdtemp(*args, **kwargs)
+        created.append(path)
+        return path
+
+    class Completed:
+        returncode = 0
+        stdout = b""
+        stderr = b""
+
+    monkeypatch.setattr("app.fetch.tempfile.mkdtemp", tracking_mkdtemp)
+    monkeypatch.setattr("app.fetch.subprocess.run", lambda *a, **k: Completed())
+    monkeypatch.setattr("app.fetch._read_directory", lambda *a, **k: None)
+
+    load_from_github("https://github.com/owner/repo")
+
+    assert created, "a clone directory should have been created"
+    for path in created:
+        assert not Path(path).exists(), f"clone directory left behind: {path}"
+
+
+def test_clone_directory_is_deleted_when_the_clone_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    created: list[str] = []
+    real_mkdtemp = __import__("tempfile").mkdtemp
+
+    def tracking_mkdtemp(*args, **kwargs):
+        path = real_mkdtemp(*args, **kwargs)
+        created.append(path)
+        return path
+
+    class Completed:
+        returncode = 128
+        stdout = b""
+        stderr = b"fatal: not found"
+
+    monkeypatch.setattr("app.fetch.tempfile.mkdtemp", tracking_mkdtemp)
+    monkeypatch.setattr("app.fetch.subprocess.run", lambda *a, **k: Completed())
+
+    with pytest.raises(IntakeError):
+        load_from_github("https://github.com/owner/repo")
+
+    for path in created:
+        assert not Path(path).exists()

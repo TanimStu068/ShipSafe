@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 from app.auth import LoginRateLimiter, SessionStore, password_matches
 from app.config import LOGIN_MAX_FAILURES, SESSION_COOKIE_NAME
+from conftest import TEST_PASSWORD
 
 
 def test_health_is_public_and_reports_login_state(client: TestClient) -> None:
@@ -29,7 +30,7 @@ def test_wrong_password_is_rejected(client: TestClient) -> None:
 
 
 def test_correct_password_sets_httponly_cookie(client: TestClient) -> None:
-    response = client.post("/api/login", json={"password": "correct-horse"})
+    response = client.post("/api/login", json={"password": TEST_PASSWORD})
     assert response.status_code == 200
     assert response.json() == {"status": "logged_in"}
     cookie_header = response.headers["set-cookie"]
@@ -43,7 +44,7 @@ def test_protected_route_requires_login(client: TestClient) -> None:
 
 
 def test_protected_route_works_after_login(client: TestClient) -> None:
-    client.post("/api/login", json={"password": "correct-horse"})
+    client.post("/api/login", json={"password": TEST_PASSWORD})
     response = client.get("/api/protected/ping")
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
@@ -51,7 +52,7 @@ def test_protected_route_works_after_login(client: TestClient) -> None:
 
 def test_session_state_tracks_login_and_logout(client: TestClient) -> None:
     assert client.get("/api/session").json() == {"logged_in": False}
-    client.post("/api/login", json={"password": "correct-horse"})
+    client.post("/api/login", json={"password": TEST_PASSWORD})
     assert client.get("/api/session").json() == {"logged_in": True}
     assert client.post("/api/logout").status_code == 200
     assert client.get("/api/session").json() == {"logged_in": False}
@@ -90,12 +91,12 @@ def test_repeated_failures_are_rate_limited(client: TestClient) -> None:
     blocked = client.post("/api/login", json={"password": "wrong"})
     assert blocked.status_code == 429
     # The correct password is refused too while the window is open.
-    assert client.post("/api/login", json={"password": "correct-horse"}).status_code == 429
+    assert client.post("/api/login", json={"password": TEST_PASSWORD}).status_code == 429
 
 
 def test_password_is_never_echoed_back(client: TestClient) -> None:
-    response = client.post("/api/login", json={"password": "correct-horse"})
-    assert "correct-horse" not in response.text
+    response = client.post("/api/login", json={"password": TEST_PASSWORD})
+    assert TEST_PASSWORD not in response.text
     failure = client.post("/api/login", json={"password": "leaked-attempt"})
     assert "leaked-attempt" not in failure.text
 

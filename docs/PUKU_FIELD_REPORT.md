@@ -63,7 +63,7 @@ Blueprint sections 7, 8 and 10: a FastAPI backend and a React TypeScript Vite fr
 - `python3 -m venv .venv` and `pip install` of the pinned backend dependencies succeeded.
 - `npm install` installed 40 packages; `npm run build` (`tsc --noEmit && vite build`) succeeded with no type errors and produced `dist/index.html`, one JS and one CSS bundle.
 - `pytest` in `backend/`: 36 passed.
-- The server was started with `APP_PASSWORD=lab-test-password APP_HOST=0.0.0.0 APP_PORT=8080` and logged `Uvicorn running on http://0.0.0.0:8080`.
+- The server was started with `APP_PASSWORD` set to a throwaway lab password (not recorded here) plus `APP_HOST=0.0.0.0 APP_PORT=8080`, and logged `Uvicorn running on http://0.0.0.0:8080`.
 - Exercised with curl against the running server: health 200 without a session; protected route 401 before login; wrong password 401; correct password 200 with `HttpOnly` and `SameSite=lax` cookie; protected route 200 with the cookie; index, client route and both hashed assets 200; unknown `/api` path 404 JSON; logout followed by 401.
 - Exercised in headless Chrome over the DevTools protocol: login screen rendered, wrong password shown as "Wrong password.", correct password reached the status screen, the protected probe printed "Protected endpoint answered: ok", logout returned to the login screen, `document.cookie` was empty (session cookie is HttpOnly), and there was no horizontal overflow at a 360 px viewport.
 - Reachable on `127.0.0.1`, `192.168.0.105` (wlo1) and `100.92.30.119` (tailscale0), all returning 200 on `/api/health`.
@@ -95,3 +95,74 @@ Blueprint sections 7, 8 and 10: a FastAPI backend and a React TypeScript Vite fr
 - Sessions are in memory, so a restart logs everyone out, and the app must run as a single process.
 - The rate limiter trusts only the socket peer address. Behind the Load Balancer every client may appear as one address, which would make the limit too strict; trusting a forwarded header would let anyone forge it.
 - The session cookie is not `Secure`, because the lab Load Balancer URL is plain HTTP. It must be turned on if HTTPS is ever used.
+
+---
+
+## Task 2 - Code intake, findings and secrets (prompt 2)
+
+**Model:** Claude Opus 4.8
+
+**What was asked**
+Blueprint sections 3, 4, 7, 8 and 9: safe GitHub clone and ZIP intake, the Finding model, verdict logic, the secrets scanner with masking, and `scripts/make_demo.py`. Tests for path traversal, symlinks, oversized input, a non-GitHub URL, every verdict, and no full secret in the database, logs or response.
+
+**What was built**
+- `backend/app/models.py` - `Severity`, `Verdict`, `ScannerName`, `ScannerState`, `Finding` (scanner, rule, severity, file, line, masked_snippet, fingerprint), `ScanResult`, and `make_fingerprint`.
+- `backend/app/verdict.py` - the four blueprint verdicts, with "Scan incomplete" when a scanner did not finish or files were skipped.
+- `backend/app/masking.py` - `redact`, `mask_snippet`, `contains_any`. The mask keeps the code and the variable name and drops the value; no hash or length of the value is kept.
+- `backend/app/fetch.py` - `parse_github_url`, `load_from_github`, `load_from_zip`. The ZIP is read in memory and never extracted; the clone uses a hardened `git clone` and its temporary directory is deleted before the function returns.
+- `backend/app/scanners/secrets.py` - eight named patterns (private key, AWS key id, GitHub token, Slack token, Google API key, Stripe key, JWT, basic-auth URL) plus a generic assignment rule that needs a secret word in the name and a Shannon entropy of at least 3.6 over at least 20 characters.
+- `backend/app/scan.py` - runs the scanners and records the three that are not built yet as `not_run`.
+- `backend/app/db.py` - SQLite `ScanStore` for `scans` and `findings`.
+- `backend/app/main.py` - `POST /api/scans`, `GET /api/scans/{id}`, `GET /api/history`, all behind the session login, plus an `IntakeError` handler that returns a fixed message.
+- `scripts/make_demo.py` - generates the flawed demo app with run-time random fake secrets.
+- `backend/tests/` - five new test files; `python-multipart==0.0.37` added to `backend/requirements.txt`.
+
+**Limits chosen (the blueprint gives none)**
+- Upload 20 MB, total source 50 MB, single file 1 MB, 5000 files, clone timeout 60 s.
+- These numbers are ShipSafe's own. Blueprint section 8 says "Limit size, file count and time" without values, which was already reported as a gap in task 0.
+
+**What worked**
+- `python3 scripts/make_demo.py demo-app` wrote six files. The planted flaws are on the lines the script prints.
+- The invented package `shipsafe-demo-telemetry-helper` returns 404 from both `https://pypi.org/pypi/<name>/json` and `https://registry.npmjs.org/<name>`.
+- `cd backend && ../.venv/bin/python -m pytest -q` -> 192 passed.
+- End-to-end against a running server (port 8082, `SHIPSAFE_DB=/tmp/shipsafe_e2e2.db`):
+  - Uploading the demo ZIP gave `Do not ship` with 5 high findings, each on the planted line: `.env:1`, `.env:2`, `app/config.py:3`, `app/config.py:4`, `app/config.py:5`.
+  - The same ZIP with a `../escape.py` entry and a symlink entry gave `skipped_files: 2`, notes "Skipped an entry with an unsafe path." and "Skipped a symbolic link.", and neither entry appeared in the stored findings.
+  - A copy with the secrets moved to environment variables gave `Scan incomplete` with 0 findings, because three scanners are not built yet.
+  - A real clone of `https://github.com/octocat/Hello-World` returned 201 in about 2 s with `source: github:octocat/Hello-World` and `Scan incomplete`.
+  - A non-existent repository returned 400 with a fixed message that does not contain git's output.
+  - Unauthenticated scan 401; `https://gitlab.com/a/b` 400 `bad_host`; `http://github.com/a/b` 400 `bad_scheme`; `https://github.com/../etc` 400 `bad_path`; no input 400; a non-ZIP file 400 `not_a_zip`; a 21 MB upload 413.
+- No full secret in the API response (checked against the values read back from the generated demo files), in the server log, or in the SQLite file (`strings` on the database found no `pw-`, `AKIA` or `ghp_` value).
+
+**Errors**
+1. `ModuleNotFoundError: No module named 'app.scanners.masking'` - the scanner package used single-dot relative imports.
+2. `AttributeError: 'ScanResult' object has no attribute 'notes'` - `ScanResult` had no `notes` field.
+3. The password assignments were not detected at all: the first demo scan found only 3 findings instead of 5. Cause: the generic pattern required the secret word at a word boundary, so `DB_PASSWORD` and `DATABASE_PASSWORD` never matched.
+4. `test_declared_size_over_limit_is_refused` failed. Cause: `zipfile` rewrites `file_size` when an entry is written, so the test could not build a lying header. The test was wrong, not the code.
+5. Nine empty `/tmp/shipsafe-clone-*` directories were found after the first end-to-end run. Cause: the tests had patched `shutil.rmtree`, and my earlier probe scripts had imported the module in a way that left directories behind. The running server itself left none: a scan before and after showed the count unchanged at 9.
+6. `demo-app/app/config.py` flaws were documented as lines 4-6 in the generator output, but they are on lines 3-5.
+
+**Fixes**
+1. Changed the imports in `backend/app/scanners/secrets.py` to `from ..masking import ...` and `from ..models import ...`.
+2. Added `notes: list[str]` to `ScanResult`.
+3. Rewrote the generic rule to capture the whole variable name first and then test it for a secret word anywhere inside, so prefixed names match. Re-ran the demo scan: 5 findings on the correct lines. Placeholders, environment lookups and ordinary settings still produce no finding.
+4. Replaced that test with two correct ones: a real total-size overflow (many files at the per-file limit) and a check that a small declared size does not matter because the read cap bounds memory.
+5. Removed the `shutil.rmtree` patches from the clone tests and added two tests that assert the clone directory is gone after both a success and a failure. The leftover empty directories were removed by hand.
+6. Corrected the printed line numbers in `scripts/make_demo.py` and added a test that reads the generated files and checks the documented lines.
+
+**Retries**
+- `pytest` was run eleven times during this task: eight targeted runs on single files (one failing on the size-header test) and three full runs (190, then 192 passed twice). The first two full runs were before the symlink-skip counting change; the final two were after it.
+- The end-to-end check was run twice: once on port 8081 (which was still serving the code before the symlink counting change) and once on port 8082 with the final code.
+
+**Tests**
+- `cd backend && ../.venv/bin/python -m pytest -q` -> 192 passed, 1 warning (the same Starlette `anyio` deprecation from task 1).
+- New coverage: URL validation (accepted forms, schemes, hosts, path shapes, query/fragment/port/credentials, path tricks, length), ZIP intake (in-memory read, traversal, symlink, absolute and dot paths, ignored folders, binary files, upload limit, per-file limit, total limit, file count, non-ZIP, compression bomb), directory walk (symlinked file, symlinked directory, ignored folders, oversized file, binary file), the clone command (flags, environment, hidden git output, temporary directory removed on success and on failure), the secrets scanner (each rule, false alarms, masking, fingerprints, randomness check), no secret in findings/logs/database/response, all four verdicts plus their precedence, and the scan API (login required, every refused input, results, history, worst-first ordering, nothing left on disk).
+
+**Not done (out of scope for prompt 2, or not built yet)**
+- The package, vulnerability and risky-code scanners. They are reported as `not_run`, so a scan with no secret findings says "Scan incomplete" rather than "No known issues found".
+- Blueprint section 11 is therefore only partly met: the demo app gets "Do not ship", but only the five secret flaws are found. The SQL injection, the unsafe command and the invented package need prompts 3 and 4.
+- No frontend screen for scanning, reporting or history. The scan API is only reachable with curl or a future screen.
+- `POST /api/findings/{id}/explain` and `GET /api/scans/{id}/compare/{old_id}` are not implemented.
+- Three columns were added beyond the blueprint's table, because the verdict rules need them and the blueprint's tables have nowhere to put them: `scanner_states`, `skipped_files` and `notes` on `scans`, and `created_at` on `findings`.
+- The rate limiter and the in-memory sessions from task 1 are unchanged. The scan endpoints have no separate rate limit.
+- The verification servers on ports 8080 (pid 22166), 8081 (pid 33609) and 8082 (pid 35211) are still running, because the shell refuses to stop them. Stop them when you are done.

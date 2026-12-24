@@ -2,8 +2,10 @@
 
 **AI writes the code. ShipSafe checks it before you ship it.**
 
-> Status: skeleton. The backend, password login and React frontend run together
-> on port 8080. No scanners exist yet. See
+> Status: in progress. The backend, password login and React frontend run
+> together on port 8080. Safe intake, the secrets scanner and the verdict logic
+> work. The package, vulnerability and risky-code scanners are not built yet, so
+> a scan with no secret findings reports "Scan incomplete". See
 > [docs/ShipSafe-Blueprint.md](docs/ShipSafe-Blueprint.md) for the plan.
 
 ## What exists now
@@ -13,6 +15,14 @@
   per-address limit on failed attempts.
 - React + TypeScript + Vite + Tailwind frontend, built and served by the same
   process on `0.0.0.0:8080`.
+- Intake that accepts only `https://github.com/<owner>/<repo>` or a ZIP, blocks
+  path tricks and symlinks, and enforces size, file-count and time limits.
+- Secrets scanner (patterns plus a randomness check) that stores only masked
+  snippets, so a full secret never reaches the database, logs or API.
+- Verdict logic for the four blueprint verdicts.
+- `POST /api/scans`, `GET /api/scans/{id}`, `GET /api/history`, stored in SQLite.
+- `scripts/make_demo.py`, which generates a deliberately flawed app in
+  `demo-app/` (ignored by git) without installing or running anything.
 
 ## Run it
 ```bash
@@ -38,6 +48,18 @@ Copy `.env.example` to `.env` for local settings. `.env` is ignored by git.
 cd backend && ../.venv/bin/python -m pytest
 ```
 The static-serving tests need `frontend/dist`, so build the frontend first.
+
+## Demo app
+```bash
+python3 scripts/make_demo.py          # writes demo-app/
+cd demo-app && zip -r ../demo.zip . && cd ..
+```
+Then scan it with curl (there is no upload screen in the frontend yet):
+```bash
+curl -c cookies.txt -X POST http://127.0.0.1:8080/api/login \
+  -H 'Content-Type: application/json' -d '{"password":"<APP_PASSWORD>"}'
+curl -b cookies.txt -X POST http://127.0.0.1:8080/api/scans -F 'upload=@demo.zip'
+```
 
 ## Verdicts
 | Verdict | Meaning |
