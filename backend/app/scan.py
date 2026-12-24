@@ -11,6 +11,7 @@ blocks shipping.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 
 from .fetch import SourceTree
 from .manifests import parse_manifests
@@ -42,8 +43,14 @@ def run_scanners(
     npm: NpmRegistry | None = None,
     pypi: PyPiRegistry | None = None,
     osv: OsvClient | None = None,
+    on_scanner: Callable[[str, str], None] | None = None,
 ) -> ScanResult:
-    """Scan an intake result. Never logs or returns file content."""
+    """Scan an intake result. Never logs or returns file content.
+
+    ``on_scanner`` is called with ``(scanner name, state)`` before and after
+    each scanner, so the Progress screen can show them ticking off. It receives
+    only ShipSafe's own scanner names and states.
+    """
     result = ScanResult(source=tree.source, skipped_files=tree.skipped_files)
     result.notes.extend(tree.notes)
 
@@ -53,7 +60,16 @@ def run_scanners(
     pypi = pypi or PyPiRegistry(cache=_SHARED_CACHE)
     osv = osv or OsvClient(cache=_SHARED_CACHE)
 
+    def announce(scanner: ScannerName, state: str) -> None:
+        if on_scanner is None:
+            return
+        try:
+            on_scanner(scanner.value, state)
+        except Exception:  # pragma: no cover - progress must never break a scan
+            logger.error("progress callback failed")
+
     for scanner in PLANNED_SCANNERS:
+        announce(scanner, "running")
         try:
             if scanner is ScannerName.SECRETS:
                 result.findings.extend(scan_secrets(files))
@@ -78,8 +94,10 @@ def run_scanners(
                     # finish checking everything.
                     raise _ScannerFailed
             result.scanner_states[scanner.value] = ScannerState.OK
+            announce(scanner, ScannerState.OK.value)
         except _ScannerFailed:
             result.scanner_states[scanner.value] = ScannerState.FAILED
+            announce(scanner, ScannerState.FAILED.value)
         except RiskyCodeUnavailable:
             # Semgrep is missing, timed out or answered with something
             # unexpected. The reason is ShipSafe's own text, not scanned code.
@@ -91,12 +109,14 @@ def run_scanners(
                     "The risky-code scanner could not run, so risky code was not checked."
                 ],
             )
+            announce(scanner, ScannerState.FAILED.value)
         except Exception:
             # The exception text can quote scanned content, so only the
             # scanner name is logged.
             logger.error("scanner %s failed", scanner.value)
             result.scanner_states[scanner.value] = ScannerState.FAILED
             _add_notes(result, [f"The {scanner.value} scanner failed."])
+            announce(scanner, ScannerState.FAILED.value)
 
     result.findings = result.sorted_findings()
     logger.info(

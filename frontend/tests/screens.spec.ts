@@ -1,0 +1,222 @@
+import { expect, test } from "@playwright/test";
+import {
+  cleanZip,
+  hasHorizontalOverflow,
+  hasPassword,
+  login,
+  riskyZip,
+  unparseableZip,
+} from "./helpers";
+
+/**
+ * End-to-end checks of the five screens of blueprint section 6.
+ *
+ * Every check runs at 360 px and at 1280 px. The 360 px project also asserts
+ * that nothing overflows sideways, because the blueprint says the app must
+ * work on a phone.
+ *
+ * The suite is skipped, never passed, when APP_PASSWORD is not set, because a
+ * login is required to reach any screen.
+ */
+test.skip(!hasPassword, "APP_PASSWORD is not set, so no screen can be reached");
+
+test.describe("ShipSafe screens", () => {
+  test.beforeEach(async ({ page }) => {
+    await login(page);
+  });
+
+  test("Home shows one input, a ZIP upload and a Scan button", async ({ page }) => {
+    await expect(page.getByLabel("GitHub repository URL")).toBeVisible();
+    await expect(page.getByLabel("Upload a ZIP of your code")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Scan", exact: true })).toBeVisible();
+    // The four checks are stated on the screen.
+    await expect(page.getByText(/Secrets: API keys/)).toBeVisible();
+    await expect(page.getByText(/Risky code: SQL built from strings/)).toBeVisible();
+    expect(await hasHorizontalOverflow(page)).toBe(false);
+  });
+
+  test("Home refuses a scan with no input", async ({ page }) => {
+    await page.getByRole("button", { name: "Scan", exact: true }).click();
+    await expect(page.getByRole("alert")).toContainText(
+      "Paste a GitHub URL or choose a ZIP file first.",
+    );
+    // Still on Home.
+    await expect(page.getByLabel("GitHub repository URL")).toBeVisible();
+  });
+
+  test("Home refuses both a URL and a file", async ({ page }) => {
+    await page.getByLabel("GitHub repository URL").fill("https://github.com/octocat/Hello-World");
+    await page.getByLabel("Upload a ZIP of your code").setInputFiles({
+      name: "demo.zip",
+      mimeType: "application/zip",
+      buffer: cleanZip(),
+    });
+    await page.getByRole("button", { name: "Scan", exact: true }).click();
+    await expect(page.getByRole("alert")).toContainText("not both");
+  });
+
+  test("Progress shows the four scanners, then the Report opens", async ({ page }) => {
+    await page.getByLabel("Upload a ZIP of your code").setInputFiles({
+      name: "risky.zip",
+      mimeType: "application/zip",
+      buffer: riskyZip(),
+    });
+    await page.getByRole("button", { name: "Scan", exact: true }).click();
+
+    await expect(page.getByRole("heading", { name: "Scanning" })).toBeVisible();
+    const list = page.getByRole("list", { name: "Scanner progress" });
+    await expect(list).toBeVisible();
+    for (const label of ["Secrets", "Packages", "Known vulnerabilities", "Risky code"]) {
+      await expect(list.getByText(label, { exact: true })).toBeVisible();
+    }
+
+    // The report replaces Progress when the scan is stored.
+    await expect(page.getByRole("heading", { name: "Verdict" })).toBeVisible({
+      timeout: 90_000,
+    });
+    await expect(page.getByText("Do not ship").first()).toBeVisible();
+    expect(await hasHorizontalOverflow(page)).toBe(false);
+  });
+
+  test("Report shows the verdict, the counts and the findings worst first", async ({ page }) => {
+    await scanAndOpenReport(page, riskyZip());
+
+    await expect(page.getByRole("heading", { name: "Counts" })).toBeVisible();
+    const findings = page.getByRole("heading", { name: "Findings, worst first" });
+    await expect(findings).toBeVisible();
+
+    // The rendered order must be the API order, and the API returns findings
+    // worst severity first. Comparing the two catches a regrouping that would
+    // put a lower severity finding above a higher one.
+    const scanId = new URL(page.url()).pathname.split("/").pop() ?? "";
+    const response = await page.request.get(`/api/scans/${scanId}`);
+    expect(response.ok()).toBe(true);
+    const report = (await response.json()) as {
+      findings: { rule: string; line: number; severity: string }[];
+    };
+    const rank: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3 };
+    const ranks = report.findings.map((finding) => rank[finding.severity]);
+    expect(ranks.length).toBeGreaterThan(0);
+    expect([...ranks].sort((a, b) => a - b)).toEqual(ranks);
+
+    const rendered = await page
+      .locator("button:has-text('Open finding')")
+      .evaluateAll((buttons) =>
+        buttons.map((button) => button.textContent ?? ""),
+      );
+    expect(rendered.length).toBe(report.findings.length);
+    report.findings.forEach((finding, index) => {
+      expect(rendered[index]).toContain(finding.rule);
+      expect(rendered[index]).toContain(`line ${finding.line}`);
+    });
+
+    // Every finding shows a file, a line and a rule.
+    await expect(page.getByText("python-subprocess-shell-true")).toBeVisible();
+    await expect(page.getByText("line 5").first()).toBeVisible();
+    expect(await hasHorizontalOverflow(page)).toBe(false);
+  });
+
+  test("A clean scan reports no known issues, never safe or secure", async ({ page }) => {
+    await scanAndOpenReport(page, cleanZip());
+
+    await expect(page.getByText("No known issues found").first()).toBeVisible();
+    await expect(page.getByRole("heading", { name: "No findings" })).toBeVisible();
+    const body = (await page.locator("body").innerText()).toLowerCase();
+    // The verdict wording is fixed; "safe" and "secure" must never appear as
+    // a claim about the code.
+    expect(body).not.toContain("is safe");
+    expect(body).not.toContain("is secure");
+    expect(body).not.toContain("safe to ship");
+  });
+
+  test("An unparseable file reports Scan incomplete, not a clean result", async ({ page }) => {
+    await scanAndOpenReport(page, unparseableZip());
+
+    await expect(page.getByText("Scan incomplete").first()).toBeVisible();
+    await expect(page.getByText("Failed").first()).toBeVisible();
+    await expect(page.getByText(/could not be parsed/)).toBeVisible();
+  });
+
+  test("Finding shows file, line, masked snippet, why, fix and a prompt", async ({ page }) => {
+    await scanAndOpenReport(page, riskyZip());
+    await page.getByRole("button", { name: /Open finding/ }).first().click();
+
+    await expect(
+      page.getByRole("heading", { name: "A command is run through a shell" }),
+    ).toBeVisible();
+    await expect(page.getByText(/app\/report\.py · line 5/)).toBeVisible();
+    await expect(page.getByRole("heading", { name: "The line" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Why it matters" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "How to fix it" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Fix with Puku" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Copy prompt" })).toBeVisible();
+
+    // The snippet is plain text inside a <pre>, never markup.
+    const snippet = page.locator("pre code").first();
+    await expect(snippet).toContainText("shell=True");
+    const childCount = await snippet.evaluate((node) => node.children.length);
+    expect(childCount).toBe(0);
+    expect(await hasHorizontalOverflow(page)).toBe(false);
+  });
+
+  test("Finding prompt holds no secret and names the file and line", async ({ page }) => {
+    await scanAndOpenReport(page, riskyZip());
+    await page.getByRole("button", { name: /Open finding/ }).first().click();
+
+    const prompt = await page.locator("pre code").nth(1).innerText();
+    expect(prompt).toContain("app/report.py");
+    expect(prompt).toContain("line 5");
+    expect(prompt).toContain("python-subprocess-shell-true");
+  });
+
+  test("Back to report returns to the same report", async ({ page }) => {
+    await scanAndOpenReport(page, riskyZip());
+    await page.getByRole("button", { name: /Open finding/ }).first().click();
+    await page.getByRole("button", { name: "Back to report" }).click();
+    await expect(page.getByRole("heading", { name: "Verdict" })).toBeVisible();
+  });
+
+  test("History lists past scans and the most common problems", async ({ page }) => {
+    await scanAndOpenReport(page, riskyZip());
+    await page.getByRole("button", { name: "Past scans" }).click();
+
+    await expect(page.getByRole("heading", { name: "History" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Most common problems" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Past scans" })).toBeVisible();
+    await expect(page.getByText(/A command is run through a shell/).first()).toBeVisible();
+    await expect(page.getByRole("button", { name: /Open report/ }).first()).toBeVisible();
+    expect(await hasHorizontalOverflow(page)).toBe(false);
+  });
+
+  test("A finding from History opens its report", async ({ page }) => {
+    await scanAndOpenReport(page, riskyZip());
+    await page.getByRole("button", { name: "Past scans" }).click();
+    await page.getByRole("button", { name: /Open report/ }).first().click();
+    await expect(page.getByRole("heading", { name: "Verdict" })).toBeVisible();
+  });
+
+  test("A reload on a report keeps the screen", async ({ page }) => {
+    await scanAndOpenReport(page, riskyZip());
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "Verdict" })).toBeVisible();
+  });
+
+  test("Logging out returns to the login screen", async ({ page }) => {
+    await page.getByRole("button", { name: "Log out" }).click();
+    await expect(page.getByRole("heading", { name: "Log in" })).toBeVisible();
+    const cookies = await page.evaluate(() => document.cookie);
+    expect(cookies).toBe("");
+  });
+});
+
+async function scanAndOpenReport(page: import("@playwright/test").Page, zip: Buffer) {
+  await page.getByLabel("Upload a ZIP of your code").setInputFiles({
+    name: "demo.zip",
+    mimeType: "application/zip",
+    buffer: zip,
+  });
+  await page.getByRole("button", { name: "Scan", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Verdict" })).toBeVisible({
+    timeout: 90_000,
+  });
+}

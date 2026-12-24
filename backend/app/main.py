@@ -8,6 +8,8 @@ skeleton, authentication and static file serving.
 from __future__ import annotations
 
 import logging
+import threading
+from collections.abc import Callable
 from pathlib import Path
 from fastapi import FastAPI, File, HTTPException, Request, Response, UploadFile, status
 from fastapi.responses import FileResponse, JSONResponse
@@ -32,6 +34,7 @@ from .config import (
 )
 from .db import ScanStore
 from .fetch import IntakeError, SourceTree, load_from_github, load_from_zip
+from .progress import ScanJobStore
 from .scan import run_scanners
 from .verdict import compute_verdict
 
@@ -54,9 +57,11 @@ def create_app() -> FastAPI:
     sessions = SessionStore()
     limiter = LoginRateLimiter()
     store = ScanStore(database_path())
+    jobs = ScanJobStore()
     app.state.sessions = sessions
     app.state.limiter = limiter
     app.state.store = store
+    app.state.jobs = jobs
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next) -> Response:
@@ -157,6 +162,58 @@ def create_app() -> FastAPI:
             tree = load_from_github(url or "")
         return _store_scan(store, tree)
 
+    @app.post(f"{API_PREFIX}/scans/progress", status_code=status.HTTP_202_ACCEPTED)
+    def start_scan_with_progress(
+        request: Request,
+        url: str | None = None,
+        upload: UploadFile | None = File(default=None),
+    ) -> dict[str, object]:
+        """Start a scan in the background so the Progress screen can follow it.
+
+        The intake happens here, so a refused upload or URL is still an
+        immediate error. The scanners then run in a worker thread and the
+        client polls ``GET /api/scans/progress/{job_id}``.
+        """
+        require_login(request, load_settings(), sessions)
+        if upload is None and url is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Send a GitHub URL or upload a ZIP file.",
+            )
+        if upload is not None:
+            tree = load_from_zip(_read_upload(upload))
+        else:
+            tree = load_from_github(url or "")
+
+        job = jobs.create()
+
+        def report(name: str, state: str) -> None:
+            jobs.set_scanner(job.job_id, name, state)
+
+        def work() -> None:
+            try:
+                record = _store_scan(store, tree, on_scanner=report)
+            except Exception:
+                # The exception text can quote scanned content, so the client
+                # only ever sees ShipSafe's own wording.
+                logger.error("background scan %s failed", job.job_id)
+                jobs.fail(job.job_id, "The scan could not be completed.")
+                return
+            jobs.finish(job.job_id, str(record["id"]))
+
+        threading.Thread(target=work, name=f"shipsafe-scan-{job.job_id[:8]}", daemon=True).start()
+        return job.as_dict()
+
+    @app.get(f"{API_PREFIX}/scans/progress/{{job_id}}")
+    def scan_progress(job_id: str, request: Request) -> dict[str, object]:
+        require_login(request, load_settings(), sessions)
+        job = jobs.get(job_id)
+        if job is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Scan job not found."
+            )
+        return job.as_dict()
+
     @app.get(f"{API_PREFIX}/scans/{{scan_id}}")
     def get_scan(scan_id: str, request: Request) -> dict[str, object]:
         require_login(request, load_settings(), sessions)
@@ -170,7 +227,10 @@ def create_app() -> FastAPI:
     @app.get(f"{API_PREFIX}/history")
     def history(request: Request) -> dict[str, object]:
         require_login(request, load_settings(), sessions)
-        return {"scans": store.list_history()}
+        return {
+            "scans": store.list_history(),
+            "most_common_problems": store.most_common_problems(),
+        }
 
     _mount_frontend(app)
     return app
@@ -187,8 +247,12 @@ def _read_upload(upload: UploadFile) -> bytes:
     return data
 
 
-def _store_scan(store: ScanStore, tree: SourceTree) -> dict[str, object]:
-    result = run_scanners(tree)
+def _store_scan(
+    store: ScanStore,
+    tree: SourceTree,
+    on_scanner: Callable[[str, str], None] | None = None,
+) -> dict[str, object]:
+    result = run_scanners(tree, on_scanner=on_scanner)
     verdict = compute_verdict(
         result.findings, result.scanner_states, result.skipped_files
     )

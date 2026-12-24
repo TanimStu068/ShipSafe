@@ -5,8 +5,9 @@
 > Status: in progress. The backend, password login and React frontend run
 > together on port 8080. Safe intake and all four scanners work: secrets,
 > packages, known vulnerabilities and risky code. A scan with no findings now
-> reports "No known issues found". The frontend has no scan, report or history
-> screens yet. See
+> reports "No known issues found". The Home, Progress, Report, Finding and
+> History screens are built, with loading, empty and error states and a 360 px
+> layout. See
 > [docs/ShipSafe-Blueprint.md](docs/ShipSafe-Blueprint.md) for the plan.
 
 ## What exists now
@@ -16,6 +17,14 @@
   per-address limit on failed attempts.
 - React + TypeScript + Vite + Tailwind frontend, built and served by the same
   process on `0.0.0.0:8080`.
+- Screens: Home (public GitHub URL or ZIP, Scan button), Progress (the four
+  scanners ticking through their states), Report (verdict, severity counts,
+  findings worst first), Finding (file and line, masked plain-text snippet,
+  why it matters, suggested fix, a prompt to copy) and History (past scans and
+  the most common problems). Each has loading, empty and error states and the
+  layout has no horizontal overflow at 360 px.
+- Scanned content is rendered as plain text only. The Finding explanation and
+  suggested fix come from ShipSafe's own table, never from the scanned file.
 - Intake that accepts only `https://github.com/<owner>/<repo>` or a ZIP, blocks
   path tricks and symlinks, and enforces size, file-count and time limits.
 - Secrets scanner (patterns plus a randomness check) that stores only masked
@@ -37,6 +46,11 @@
   the same.
 - Verdict logic for the four blueprint verdicts.
 - `POST /api/scans`, `GET /api/scans/{id}`, `GET /api/history`, stored in SQLite.
+- `POST /api/scans/progress` and `GET /api/scans/progress/{job_id}` run a scan in
+  a worker thread so the Progress screen can follow it. The job store keeps
+  scanner states and the final scan ID only, never scanned source.
+- `GET /api/history` also returns severity counts, per-rule counts and
+  `most_common_problems`.
 - `scripts/make_demo.py`, which generates a deliberately flawed app in
   `demo-app/` (ignored by git) without installing or running anything.
 
@@ -76,6 +90,17 @@ The package and vulnerability tests use recorded responses in
 The risky-code tests run the real Semgrep binary. They are skipped, never
 passed, when it is not installed.
 
+The browser tests need the backend running and `APP_PASSWORD` set. They are
+skipped, never passed, when it is not set:
+```bash
+cd frontend
+npx playwright install chromium   # once
+SHIPSAFE_BASE_URL=http://127.0.0.1:8080 APP_PASSWORD="<your password>" npm test
+```
+The suite runs at 360 px (phone) and 1280 px (desktop) and covers login,
+URL and ZIP submission, progress, report, finding detail, copy prompt, history,
+loading, empty and error states, reload and logout.
+
 Every rule has a vulnerable and a safe example in `backend/tests/risky_code/`,
 so a rule that starts matching ordinary code fails the suite:
 ```bash
@@ -87,7 +112,11 @@ so a rule that starts matching ordinary code fails the suite:
 python3 scripts/make_demo.py          # writes demo-app/
 cd demo-app && zip -r ../demo.zip . && cd ..
 ```
-Then scan it with curl (there is no upload screen in the frontend yet):
+Scan `demo.zip` from the Home screen. The report reads "Do not ship" with five
+secret findings, two packages not found on the public registry, six advisories
+for `requests==2.31.0` and three risky-code findings.
+
+The same scan from the command line:
 ```bash
 curl -c cookies.txt -X POST http://127.0.0.1:8080/api/login \
   -H 'Content-Type: application/json' -d '{"password":"<APP_PASSWORD>"}'
@@ -105,7 +134,7 @@ curl -b cookies.txt -X POST http://127.0.0.1:8080/api/scans -F 'upload=@demo.zip
 ShipSafe never says "safe" or "secure". A clean scan only covers what ShipSafe checks.
 
 ## Stack
-React, TypeScript, Vite, Tailwind, Python, FastAPI, SQLite, Semgrep.
+React, TypeScript, Vite, Tailwind, Python, FastAPI, SQLite, Semgrep, Playwright.
 
 ## Safety
 - ShipSafe reads code. It never runs it and never installs its packages.

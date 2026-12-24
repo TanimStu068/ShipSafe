@@ -8,6 +8,72 @@ export type Health = {
   frontend_built: boolean;
 };
 
+export type Severity = "critical" | "high" | "medium" | "low";
+
+export type ScannerName = "secrets" | "packages" | "vulnerabilities" | "risky_code";
+
+export type ScannerState = "ok" | "failed" | "not_run";
+
+export type Finding = {
+  id: string;
+  scanner: ScannerName;
+  rule: string;
+  severity: Severity;
+  file: string;
+  line: number;
+  masked_snippet: string;
+  fingerprint: string;
+};
+
+export type Counts = Record<Severity, number>;
+
+export type ScanReport = {
+  id: string;
+  source: string;
+  status: string;
+  verdict: string;
+  created_at: string;
+  scanner_states: Partial<Record<ScannerName, ScannerState>>;
+  skipped_files: number;
+  notes: string[];
+  counts: Counts;
+  findings: Finding[];
+};
+
+export type HistoryEntry = {
+  id: string;
+  source: string;
+  status: string;
+  verdict: string;
+  created_at: string;
+  finding_count: number;
+  counts: Counts;
+  rules: Record<string, number>;
+};
+
+export type CommonProblem = {
+  rule: string;
+  scanner: ScannerName;
+  severity: Severity;
+  total: number;
+  scans: number;
+};
+
+export type History = {
+  scans: HistoryEntry[];
+  most_common_problems: CommonProblem[];
+};
+
+export type JobState = "waiting" | "running" | "ok" | "failed";
+
+export type ScanJob = {
+  job_id: string;
+  status: "running" | "done" | "failed";
+  scanners: Record<ScannerName, JobState>;
+  scan_id: string | null;
+  detail: string | null;
+};
+
 export class ApiError extends Error {
   readonly status: number;
 
@@ -16,6 +82,11 @@ export class ApiError extends Error {
     this.name = "ApiError";
     this.status = status;
   }
+}
+
+/** True when the session cookie is gone, so the screen should ask to log in. */
+export function isLoggedOut(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 401;
 }
 
 async function readErrorDetail(response: Response): Promise<string> {
@@ -31,15 +102,23 @@ async function readErrorDetail(response: Response): Promise<string> {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, {
-    credentials: "same-origin",
-    ...init,
-    headers: {
-      Accept: "application/json",
-      ...(init?.body ? { "Content-Type": "application/json" } : {}),
-      ...init?.headers,
-    },
-  });
+  // A FormData body must keep the browser's own multipart Content-Type, which
+  // carries the boundary. Setting application/json on it breaks the upload.
+  const isJsonBody = typeof init?.body === "string";
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      credentials: "same-origin",
+      ...init,
+      headers: {
+        Accept: "application/json",
+        ...(isJsonBody ? { "Content-Type": "application/json" } : {}),
+        ...init?.headers,
+      },
+    });
+  } catch {
+    throw new ApiError("Could not reach the ShipSafe backend.", 0);
+  }
   if (!response.ok) {
     throw new ApiError(await readErrorDetail(response), response.status);
   }
@@ -67,4 +146,32 @@ export function logout(): Promise<{ status: string }> {
 
 export function pingProtected(): Promise<{ status: string }> {
   return request<{ status: string }>("/api/protected/ping");
+}
+
+/** Start a scan and get a job id to poll, so the Progress screen can follow it. */
+export function startScan(input: {
+  url?: string;
+  file?: File;
+}): Promise<ScanJob> {
+  const body = new FormData();
+  if (input.file) {
+    body.append("upload", input.file, input.file.name);
+  }
+  const query = input.url ? `?url=${encodeURIComponent(input.url)}` : "";
+  return request<ScanJob>(`/api/scans/progress${query}`, {
+    method: "POST",
+    body,
+  });
+}
+
+export function getScanProgress(jobId: string): Promise<ScanJob> {
+  return request<ScanJob>(`/api/scans/progress/${encodeURIComponent(jobId)}`);
+}
+
+export function getScan(scanId: string): Promise<ScanReport> {
+  return request<ScanReport>(`/api/scans/${encodeURIComponent(scanId)}`);
+}
+
+export function getHistory(): Promise<History> {
+  return request<History>("/api/history");
 }

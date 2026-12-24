@@ -157,6 +157,24 @@ class ScanStore:
                 """,
                 (limit,),
             ).fetchall()
+            severity_rows = self._connection.execute(
+                """
+                SELECT scan_id, severity, COUNT(*) AS total
+                FROM findings GROUP BY scan_id, severity
+                """
+            ).fetchall()
+            rule_rows = self._connection.execute(
+                """
+                SELECT scan_id, rule, COUNT(*) AS total
+                FROM findings GROUP BY scan_id, rule
+                """
+            ).fetchall()
+        counts_by_scan: dict[str, dict[str, int]] = {}
+        for row in severity_rows:
+            counts_by_scan.setdefault(row["scan_id"], {})[row["severity"]] = row["total"]
+        rules_by_scan: dict[str, dict[str, int]] = {}
+        for row in rule_rows:
+            rules_by_scan.setdefault(row["scan_id"], {})[row["rule"]] = row["total"]
         return [
             {
                 "id": row["id"],
@@ -165,18 +183,60 @@ class ScanStore:
                 "verdict": row["verdict"],
                 "created_at": row["created_at"],
                 "finding_count": row["finding_count"],
+                "counts": _counts(counts_by_scan.get(row["id"], {})),
+                "rules": rules_by_scan.get(row["id"], {}),
+            }
+            for row in rows
+        ]
+
+    def most_common_problems(self, limit: int = 5, scans: int = 200) -> list[dict[str, object]]:
+        """The rules that produced the most findings over the recent scans.
+
+        The History screen shows this so a reader can see which problem keeps
+        coming back. Only rule names and counts are returned; no snippet, file
+        or line is read.
+        """
+        with self._lock:
+            rows = self._connection.execute(
+                """
+                SELECT f.rule AS rule, f.scanner AS scanner, f.severity AS severity,
+                       COUNT(*) AS total, COUNT(DISTINCT f.scan_id) AS scans
+                FROM findings f
+                WHERE f.scan_id IN (
+                    SELECT id FROM scans ORDER BY created_at DESC LIMIT ?
+                )
+                GROUP BY f.rule, f.scanner, f.severity
+                ORDER BY total DESC, rule ASC
+                LIMIT ?
+                """,
+                (scans, limit),
+            ).fetchall()
+        return [
+            {
+                "rule": row["rule"],
+                "scanner": row["scanner"],
+                "severity": row["severity"],
+                "total": row["total"],
+                "scans": row["scans"],
             }
             for row in rows
         ]
 
 
+def _counts(found: dict[str, int]) -> dict[str, int]:
+    """A full severity count, so a reader never sees a missing severity."""
+    return {
+        severity: int(found.get(severity, 0))
+        for severity in ("critical", "high", "medium", "low")
+    }
+
+
 def _scan_dict(row: sqlite3.Row, finding_rows: list[sqlite3.Row]) -> dict[str, object]:
-    counts = {"critical": 0, "high": 0, "medium": 0, "low": 0}
+    found: dict[str, int] = {}
     findings: list[dict[str, object]] = []
     for item in finding_rows:
         severity = item["severity"]
-        if severity in counts:
-            counts[severity] += 1
+        found[severity] = found.get(severity, 0) + 1
         findings.append(
             {
                 "id": item["id"],
@@ -198,7 +258,7 @@ def _scan_dict(row: sqlite3.Row, finding_rows: list[sqlite3.Row]) -> dict[str, o
         "scanner_states": json.loads(row["scanner_states"]),
         "skipped_files": row["skipped_files"],
         "notes": json.loads(row["notes"]),
-        "counts": counts,
+        "counts": _counts(found),
         "findings": findings,
     }
 

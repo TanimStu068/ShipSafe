@@ -21,3 +21,7 @@ dist/
 
 # Generated demo app (fake secrets must never be committed)
 demo-app/
+
+# Browser test output
+frontend/test-results/
+frontend/playwright-report/

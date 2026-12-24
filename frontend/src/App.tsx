@@ -3,13 +3,50 @@ import {
   ApiError,
   getHealth,
   getSession,
+  isLoggedOut,
   login,
   logout,
-  pingProtected,
   type Health,
 } from "./api";
 import { LoginScreen } from "./components/LoginScreen";
-import { StatusRow } from "./components/StatusRow";
+import { Button, ErrorBlock, LoadingBlock } from "./components/ui";
+import { FindingScreen } from "./pages/FindingScreen";
+import { HistoryScreen } from "./pages/HistoryScreen";
+import { HomeScreen } from "./pages/HomeScreen";
+import { ProgressScreen } from "./pages/ProgressScreen";
+import { ReportScreen } from "./pages/ReportScreen";
+
+/**
+ * The screens of blueprint section 6, as plain URL routes.
+ *
+ * Routes are real paths, so a reload keeps the screen and the browser Back
+ * button works. The server falls back to index.html for these paths.
+ */
+type Route =
+  | { name: "home" }
+  | { name: "progress" }
+  | { name: "report"; scanId: string }
+  | { name: "finding"; scanId: string; findingId: string }
+  | { name: "history" };
+
+function parseRoute(pathname: string): Route {
+  const parts = pathname.split("/").filter(Boolean);
+  if (parts[0] === "history") return { name: "history" };
+  if (parts[0] === "progress") return { name: "progress" };
+  if (parts[0] === "report" && parts[1]) return { name: "report", scanId: parts[1] };
+  if (parts[0] === "finding" && parts[1] && parts[2]) {
+    return { name: "finding", scanId: parts[1], findingId: parts[2] };
+  }
+  return { name: "home" };
+}
+
+function routePath(route: Route): string {
+  if (route.name === "history") return "/history";
+  if (route.name === "progress") return "/progress";
+  if (route.name === "report") return `/report/${route.scanId}`;
+  if (route.name === "finding") return `/finding/${route.scanId}/${route.findingId}`;
+  return "/";
+}
 
 type View =
   | { kind: "loading" }
@@ -19,15 +56,29 @@ type View =
 
 export default function App() {
   const [view, setView] = useState<View>({ kind: "loading" });
-  const [health, setHealth] = useState<Health | null>(null);
-  const [probe, setProbe] = useState<string>("Not checked yet.");
+  const [route, setRoute] = useState<Route>(() => parseRoute(window.location.pathname));
+  const [scanInput, setScanInput] = useState<{ url?: string; file?: File } | null>(null);
   const [busy, setBusy] = useState(false);
+
+  const navigate = useCallback((next: Route) => {
+    const path = routePath(next);
+    if (window.location.pathname !== path) {
+      window.history.pushState(null, "", path);
+    }
+    setRoute(next);
+    window.scrollTo({ top: 0 });
+  }, []);
+
+  useEffect(() => {
+    const onPop = () => setRoute(parseRoute(window.location.pathname));
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
 
   const refresh = useCallback(async () => {
     setView({ kind: "loading" });
     try {
       const current = await getHealth();
-      setHealth(current);
       if (!current.login_configured) {
         setView({
           kind: "login",
@@ -70,9 +121,7 @@ export default function App() {
         await refresh();
         return null;
       } catch (error) {
-        if (error instanceof ApiError) {
-          return error.message;
-        }
+        if (error instanceof ApiError) return error.message;
         return "Login failed. Check the server.";
       } finally {
         setBusy(false);
@@ -81,62 +130,46 @@ export default function App() {
     [refresh],
   );
 
-  const handleProbe = useCallback(async () => {
-    setBusy(true);
-    try {
-      const result = await pingProtected();
-      setProbe(`Protected endpoint answered: ${result.status}`);
-    } catch (error) {
-      setProbe(
-        error instanceof ApiError
-          ? `${error.message} (HTTP ${error.status})`
-          : "Protected endpoint could not be reached.",
-      );
-    } finally {
-      setBusy(false);
-    }
-  }, []);
-
   const handleLogout = useCallback(async () => {
     setBusy(true);
     try {
       await logout();
-      setProbe("Not checked yet.");
+      navigate({ name: "home" });
       await refresh();
     } finally {
       setBusy(false);
     }
-  }, [refresh]);
+  }, [navigate, refresh]);
+
+  const startScan = useCallback(
+    (input: { url?: string; file?: File }) => {
+      setScanInput(input);
+      navigate({ name: "progress" });
+    },
+    [navigate],
+  );
+
+  // A scan can only be followed if it was started from this tab.
+  const progressInput = route.name === "progress" ? scanInput : null;
 
   return (
-    <main className="mx-auto flex min-h-screen w-full max-w-3xl flex-col gap-6 px-5 py-10">
-      <header className="flex flex-col gap-2">
-        <h1 className="text-4xl font-bold tracking-tight">ShipSafe</h1>
-        <p className="text-[#9FB0CC]">
-          AI writes the code. ShipSafe checks it before you ship it.
-        </p>
-      </header>
+    <div className="mx-auto flex min-h-screen w-full max-w-3xl flex-col gap-6 px-4 py-8 sm:px-5 sm:py-10">
+      <TopBar
+        showLogout={view.kind === "ready"}
+        busy={busy}
+        onHome={() => navigate({ name: "home" })}
+        onHistory={() => navigate({ name: "history" })}
+        onLogout={() => void handleLogout()}
+      />
 
-      {view.kind === "loading" && (
-        <section className="panel p-6" aria-live="polite">
-          <p>Checking the server…</p>
-        </section>
-      )}
+      {view.kind === "loading" && <LoadingBlock label="Checking the server…" />}
 
       {view.kind === "error" && (
-        <section className="panel p-6" role="alert">
-          <h2 className="text-2xl font-semibold text-[#F0616D]">
-            Server unreachable
-          </h2>
-          <p className="mt-2">{view.message}</p>
-          <button
-            type="button"
-            onClick={() => void refresh()}
-            className="mt-4 rounded-lg bg-[#4F9CF9] px-5 py-2.5 font-semibold text-[#0B1220]"
-          >
-            Try again
-          </button>
-        </section>
+        <ErrorBlock
+          title="Server unreachable"
+          detail={view.message}
+          onRetry={() => void refresh()}
+        />
       )}
 
       {view.kind === "login" && (
@@ -148,56 +181,106 @@ export default function App() {
         />
       )}
 
-      {view.kind === "ready" && health && (
-        <section className="panel flex flex-col gap-4 p-6">
-          <h2 className="text-2xl font-semibold">Server status</h2>
-          <StatusRow label="Service" value={health.service} />
-          <StatusRow label="Version" value={health.version} />
-          <StatusRow
-            label="Health endpoint"
-            value={health.status}
-            tone="good"
-          />
-          <StatusRow
-            label="Login"
-            value={health.login_configured ? "Password required" : "Disabled"}
-            tone={health.login_configured ? "good" : "warn"}
-          />
-          <StatusRow
-            label="Frontend build"
-            value={health.frontend_built ? "Served by the backend" : "Missing"}
-            tone={health.frontend_built ? "good" : "warn"}
-          />
-
-          <p className="mt-2 text-[#9FB0CC]">
-            Scanners are not built yet. This screen only confirms that the
-            backend, the password login and the built frontend work together.
-          </p>
-
-          <div className="flex flex-wrap gap-3">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void handleProbe()}
-              className="rounded-lg bg-[#4F9CF9] px-5 py-2.5 font-semibold text-[#0B1220] disabled:opacity-60"
-            >
-              Check protected endpoint
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void handleLogout()}
-              className="rounded-lg border border-[#22304D] px-5 py-2.5 font-semibold disabled:opacity-60"
-            >
-              Log out
-            </button>
-          </div>
-
-          <p aria-live="polite" className="text-[#9FB0CC]">
-            {probe}
-          </p>
-        </section>
+      {view.kind === "ready" && route.name === "home" && (
+        <HomeScreen
+          busy={busy}
+          onScan={startScan}
+          onOpenHistory={() => navigate({ name: "history" })}
+        />
       )}
-    </main>
+
+      {view.kind === "ready" && route.name === "progress" && progressInput && (
+        <ProgressScreen
+          input={progressInput}
+          onDone={(scanId) => navigate({ name: "report", scanId })}
+          onCancelled={() => navigate({ name: "home" })}
+          onLoggedOut={() => void refresh()}
+        />
+      )}
+
+      {view.kind === "ready" && route.name === "progress" && !progressInput && (
+        <ErrorBlock
+          title="No scan to follow"
+          detail="This scan was started in another tab or the page was reloaded. Check History for the result."
+          onRetry={() => navigate({ name: "history" })}
+          retryLabel="Open History"
+        />
+      )}
+
+      {view.kind === "ready" && route.name === "report" && (
+        <ReportScreen
+          scanId={route.scanId}
+          onOpenFinding={(findingId) =>
+            navigate({ name: "finding", scanId: route.scanId, findingId })
+          }
+          onNewScan={() => navigate({ name: "home" })}
+          onOpenHistory={() => navigate({ name: "history" })}
+        />
+      )}
+
+      {view.kind === "ready" && route.name === "finding" && (
+        <FindingScreen
+          scanId={route.scanId}
+          findingId={route.findingId}
+          onBack={() => navigate({ name: "report", scanId: route.scanId })}
+        />
+      )}
+
+      {view.kind === "ready" && route.name === "history" && (
+        <HistoryScreen
+          onOpenScan={(scanId) => navigate({ name: "report", scanId })}
+          onNewScan={() => navigate({ name: "home" })}
+          onLoggedOut={() => void refresh()}
+        />
+      )}
+
+      <footer className="mt-auto pt-6 text-sm text-[#9FB0CC]">
+        ShipSafe reads your code. It never installs its packages and never runs it.
+      </footer>
+    </div>
   );
+}
+
+function TopBar({
+  showLogout,
+  busy,
+  onHome,
+  onHistory,
+  onLogout,
+}: {
+  showLogout: boolean;
+  busy: boolean;
+  onHome: () => void;
+  onHistory: () => void;
+  onLogout: () => void;
+}) {
+  return (
+    <header className="flex flex-wrap items-center justify-between gap-3">
+      <button
+        type="button"
+        onClick={onHome}
+        className="text-left text-2xl font-bold tracking-tight sm:text-3xl"
+      >
+        ShipSafe
+      </button>
+      {showLogout && (
+        <nav aria-label="Main" className="flex flex-wrap items-center gap-2">
+          <Button variant="quiet" onClick={onHome} disabled={busy}>
+            Home
+          </Button>
+          <Button variant="quiet" onClick={onHistory} disabled={busy}>
+            History
+          </Button>
+          <Button variant="quiet" onClick={onLogout} disabled={busy}>
+            Log out
+          </Button>
+        </nav>
+      )}
+    </header>
+  );
+}
+
+/** Exposed for tests: a logged-out API error must send the user to login. */
+export function shouldReturnToLogin(error: unknown): boolean {
+  return isLoggedOut(error);
 }
