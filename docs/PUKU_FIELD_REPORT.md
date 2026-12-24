@@ -2103,3 +2103,100 @@ Things checked that were **not** problems, and why:
   several workers gets one cap per worker.
 - The fresh clone, the trial repositories and the trial server all lived under
   `/tmp`. Nothing was written into this repository by a trial.
+
+---
+
+## Task 13 - Traffic light verdict and "Fix these first" (report page)
+
+**Model:** Claude Opus 4.8
+
+**What was asked**
+On the report page add a traffic light verdict (red, amber, green, plus grey
+for incomplete) with text and icon, and a "Fix these first" list of at most 3
+findings, chosen by severity with leaked secrets and missing packages first.
+Show all other findings below. Green means "No known issues found", never
+"secure". Then add tests, run all tests, try it in the browser or terminal,
+update the README, log honestly here, commit and push.
+
+**What was built**
+- `frontend/src/priority.ts` (new): pure rules with no React and no network.
+  `verdictLight()` maps the four verdicts to red / amber / green / grey and maps
+  anything unrecognised to grey, so an unknown verdict can never read as green.
+  `LIGHT_TEXT` / `LIGHT_ICON` give every lamp a word and an icon. `splitFixFirst()`
+  splits findings into at most three and the rest.
+- `frontend/src/components/TrafficLight.tsx` (new): the lamp housing, exposed as
+  `role="img"` with an accessible name naming the lit lamp, plus the verdict
+  words and an icon beside it.
+- `frontend/src/pages/ReportScreen.tsx`: the verdict panel now renders the
+  traffic light; findings are rendered as "Fix these first" and "All other
+  findings", each an accessible list.
+- Ordering rule, as built: severity decides first; inside one severity a
+  finding from the secrets scanner or a `package-not-found` finding comes
+  first; ties keep the order the API returned. The input list is never
+  reordered in place.
+
+**Errors**
+1. The first run of the new browser test for a clean scan asserted the body
+   contained neither "secure" nor "safe" anywhere, and failed: the report
+   legitimately contains "safe" inside unrelated text. The assertion was
+   narrowed to the claims that matter ("is safe", "is secure", "safe to ship").
+2. The "every finding appears once" assertion matched on rule name alone and
+   could have passed for two findings of the same rule on different lines. It
+   now matches on rule *and* line.
+3. `frontend/tests/helpers.ts` gained a `mixedZip()` fixture; the planted key
+   in it is a documented example key, not a live credential.
+
+**Fixes**
+1. Assertion narrowed as described; test passes.
+2. Assertion tightened; test passes.
+3. No product change.
+
+**Retries**
+- `npx tsc --noEmit`: exit 0.
+- `npm run build`: exit 0, produced `dist/index.html` and assets.
+- Backend suite: 1 run, **708 passed, 1 warning in 51.73s**, process exit 0
+  (unchanged from before this task; no backend code was touched).
+- Playwright, targeted run of `screens.spec.ts` + `priority.spec.ts` on
+  desktop: 35 passed.
+- Playwright, full suite against a backend started for this task on port 8099:
+  **108 passed (1.8m)**, process exit 0, across phone-360 and desktop. The
+  suite was 80 before this task; the 28 new cases are the 10 unit cases in
+  `tests/priority.spec.ts` (run once per project) and 4 new browser cases per
+  project. The server was stopped afterwards.
+
+**Real trial, in detail**
+- A ZIP was built with a planted example AWS access key, two risky-code lines
+  and one dependency that is not on the public PyPI registry, and scanned
+  through the real API. The report came back `Do not ship` with 5 high findings:
+  `app/eval.py:2` and `app/report.py:3` (risky code), `app/secrets.py:1`
+  (secret), `package.json:3` and `requirements.txt:1` (package not found).
+- The browser test over that same ZIP observed "Fix these first" holding
+  exactly 3 findings, with the secret and the missing package ahead of the
+  risky-code findings, and "All other findings" holding the remaining 1.
+- A clean ZIP lit the green lamp with the words "No known issues found" and
+  rendered no "Fix these first" section at all.
+- An unparseable file lit the grey lamp with "Scan incomplete"; the green lamp
+  was asserted not to be lit.
+
+**Tests**
+- `frontend/tests/priority.spec.ts` (new, 10 cases): verdict-to-lamp mapping;
+  unknown verdicts are grey; every lamp has a word and an icon and no lamp text
+  says "safe" or "secure"; leaked-secret and missing-package recognition;
+  severity outranks class; class ordering inside one severity; the three-finding
+  cap; every finding appears exactly once; the input is not mutated; the empty
+  case.
+- `frontend/tests/screens.spec.ts` (4 new cases): the red lamp with icon and
+  words; the green lamp and the absence of a fix-first list on a clean scan;
+  the grey lamp on an incomplete scan; the ordering and 3/1 split on the mixed
+  ZIP.
+- `frontend/tests/helpers.ts`: `mixedZip()` fixture.
+
+**Not done, or worth knowing**
+- No backend, scanner, CLI or API change. The verdict is still computed by
+  `backend/app/verdict.py`; the traffic light only presents it.
+- The "Fix these first" list is a presentation of the stored findings. It
+  changes no finding, no count and no verdict.
+- The priority rules are unit-tested in the browser-test process, not by a
+  separate unit runner; the project has no other frontend unit runner.
+- The trial server and trial ZIP lived under `/tmp`; nothing was written into
+  this repository by a trial.

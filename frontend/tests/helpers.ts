@@ -70,6 +70,26 @@ export function unparseableZip(): Buffer {
   return zipBuffer({ "web/bad.js": "const = ;\nfunction (\n" });
 }
 
+/**
+ * A ZIP with several findings of one severity: a planted secret, a package
+ * that is not on the public registry, and two risky-code lines. Used to check
+ * how the report orders "Fix these first".
+ */
+export function mixedZip(): Buffer {
+  return zipBuffer({
+    "app/secrets.py": 'AWS_KEY = "AKIA' + "IOSFODNN7EXAMPLE" + '"\n',
+    "app/report.py": [
+      "import subprocess",
+      "",
+      "def export(filename):",
+      '    return subprocess.check_output("tar " + filename, shell=True)',
+      "",
+    ].join("\n"),
+    "app/calc.py": "def run(text):\n    return eval(text)\n",
+    "requirements.txt": "shipsafe-demo-telemetry-helper==1.0.0\n",
+  });
+}
+
 /** True when the page is wider than the viewport, which would be a layout bug. */
 export async function hasHorizontalOverflow(page: Page): Promise<boolean> {
   return page.evaluate(

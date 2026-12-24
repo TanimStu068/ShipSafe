@@ -5,6 +5,7 @@ import {
   hasPassword,
   injectionZip,
   login,
+  mixedZip,
   riskyZip,
   unparseableZip,
 } from "./helpers";
@@ -79,12 +80,13 @@ test.describe("ShipSafe screens", () => {
     expect(await hasHorizontalOverflow(page)).toBe(false);
   });
 
-  test("Report shows the verdict, the counts and the findings worst first", async ({ page }) => {
+  test("Report shows the traffic light, the counts and every finding once", async ({
+    page,
+  }) => {
     await scanAndOpenReport(page, riskyZip());
 
     await expect(page.getByRole("heading", { name: "Counts" })).toBeVisible();
-    const findings = page.getByRole("heading", { name: "Findings, worst first" });
-    await expect(findings).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Fix these first" })).toBeVisible();
 
     // The rendered order must be the API order, and the API returns findings
     // worst severity first. Comparing the two catches a regrouping that would
@@ -100,16 +102,24 @@ test.describe("ShipSafe screens", () => {
     expect(ranks.length).toBeGreaterThan(0);
     expect([...ranks].sort((a, b) => a - b)).toEqual(ranks);
 
+    // Every finding is rendered exactly once, across the two lists.
     const rendered = await page
       .locator("button:has-text('Open finding')")
       .evaluateAll((buttons) =>
         buttons.map((button) => button.textContent ?? ""),
       );
     expect(rendered.length).toBe(report.findings.length);
-    report.findings.forEach((finding, index) => {
-      expect(rendered[index]).toContain(finding.rule);
-      expect(rendered[index]).toContain(`line ${finding.line}`);
-    });
+    for (const finding of report.findings) {
+      const matches = rendered.filter(
+        (text) => text.includes(finding.rule) && text.includes(`line ${finding.line}`),
+      );
+      expect(matches).toHaveLength(1);
+    }
+
+    // "Fix these first" never holds more than three findings.
+    const first = page.getByRole("list", { name: "Fix these first" });
+    await expect(first).toBeVisible();
+    expect(await first.locator("li").count()).toBeLessThanOrEqual(3);
 
     // Every finding shows a file, a line and a rule.
     await expect(page.getByText("python-subprocess-shell-true")).toBeVisible();
@@ -117,11 +127,77 @@ test.describe("ShipSafe screens", () => {
     expect(await hasHorizontalOverflow(page)).toBe(false);
   });
 
+  test("Fix these first puts leaked secrets and missing packages ahead of other findings", async ({
+    page,
+  }) => {
+    await scanAndOpenReport(page, mixedZip());
+
+    const first = page.getByRole("list", { name: "Fix these first" });
+    await expect(first).toBeVisible();
+    const firstText = await first.innerText();
+    // The planted secret and the package that is not on the registry come
+    // before the two risky-code findings of the same severity.
+    expect(firstText).toContain("aws-access-key-id");
+    expect(firstText).toContain("package-not-found");
+    expect(firstText.indexOf("aws-access-key-id")).toBeLessThan(
+      firstText.indexOf("python-eval-exec"),
+    );
+    expect(firstText.indexOf("package-not-found")).toBeLessThan(
+      firstText.indexOf("python-eval-exec"),
+    );
+
+    // At most three findings are shown there, and the rest appear below.
+    expect(await first.locator("li").count()).toBe(3);
+    const rest = page.getByRole("list", { name: "All other findings" });
+    await expect(rest).toBeVisible();
+    expect(await rest.locator("li").count()).toBe(1);
+    expect(await hasHorizontalOverflow(page)).toBe(false);
+  });
+
+  test("The traffic light shows a lamp, an icon and the verdict words", async ({ page }) => {
+    await scanAndOpenReport(page, riskyZip());
+
+    const light = page.getByRole("img", { name: /Traffic light: Red/ });
+    await expect(light).toBeVisible();
+    // Exactly one lamp is lit, and it is the red one.
+    await expect(light.locator('[data-lit="true"]')).toHaveCount(1);
+    await expect(light.locator('[data-light="red"][data-lit="true"]')).toHaveCount(1);
+    // The words and the icon are there too, so colour is never the only signal.
+    await expect(page.getByText("Do not ship").first()).toBeVisible();
+    await expect(page.getByText("Red light")).toBeVisible();
+    expect(await hasHorizontalOverflow(page)).toBe(false);
+  });
+
+  test("A clean scan shows the green lamp and says no known issues", async ({ page }) => {
+    await scanAndOpenReport(page, cleanZip());
+
+    const light = page.getByRole("img", { name: /Traffic light: Green/ });
+    await expect(light).toBeVisible();
+    await expect(light.locator('[data-light="green"][data-lit="true"]')).toHaveCount(1);
+    await expect(page.getByText("No known issues found").first()).toBeVisible();
+    // With no findings there is nothing to fix first.
+    await expect(page.getByRole("heading", { name: "Fix these first" })).toHaveCount(0);
+    const body = (await page.locator("body").innerText()).toLowerCase();
+    expect(body).not.toContain("is safe");
+    expect(body).not.toContain("is secure");
+    expect(body).not.toContain("safe to ship");
+  });
+
+  test("An incomplete scan shows the grey lamp, never green", async ({ page }) => {
+    await scanAndOpenReport(page, unparseableZip());
+
+    const light = page.getByRole("img", { name: /Traffic light: Grey/ });
+    await expect(light).toBeVisible();
+    await expect(light.locator('[data-light="green"][data-lit="true"]')).toHaveCount(0);
+    await expect(page.getByText("Scan incomplete").first()).toBeVisible();
+  });
+
   test("A clean scan reports no known issues, never safe or secure", async ({ page }) => {
     await scanAndOpenReport(page, cleanZip());
 
     await expect(page.getByText("No known issues found").first()).toBeVisible();
     await expect(page.getByRole("heading", { name: "No findings" })).toBeVisible();
+    await expect(page.getByRole("img", { name: /Traffic light: Green/ })).toBeVisible();
     const body = (await page.locator("body").innerText()).toLowerCase();
     // The verdict wording is fixed; "safe" and "secure" must never appear as
     // a claim about the code.
@@ -134,6 +210,7 @@ test.describe("ShipSafe screens", () => {
     await scanAndOpenReport(page, unparseableZip());
 
     await expect(page.getByText("Scan incomplete").first()).toBeVisible();
+    await expect(page.getByRole("img", { name: /Traffic light: Grey/ })).toBeVisible();
     await expect(page.getByText("Failed").first()).toBeVisible();
     await expect(page.getByText(/could not be parsed/)).toBeVisible();
   });

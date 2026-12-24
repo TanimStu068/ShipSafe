@@ -58,12 +58,31 @@ Important interpretation rules:
 
 1. **Find** — enter a public `https://github.com/<owner>/<repo>` URL or upload a ZIP.
 2. **Follow** — watch the four scanner states update on the Progress screen.
-3. **Understand** — read the verdict, severity counts, and findings ordered worst first.
+3. **Understand** — read the traffic light, the severity counts, the "Fix these first" list, and every other finding below it.
 4. **Explain** — open a finding for its masked source line, why it matters, and how to fix it.
 5. **Act** — press **Generate fix** for a reviewed patch, or copy the “Fix with Puku” prompt into a coding agent.
 6. **Prove** — scan again and compare fixed, remaining, new, and not-confirmed-fixed findings.
 
 The interface includes Home, Progress, Report, Finding, Compare, and History screens. Every screen has loading, empty, and error states. The layout is exercised at 360 px and 1280 px.
+
+### The report's traffic light
+
+The Report screen opens with a traffic light whose lit lamp repeats the verdict as an icon and a word, so the result never depends on colour alone.
+
+| Lamp | Verdict | When it is lit |
+| --- | --- | --- |
+| Red | Do not ship | At least one critical or high finding |
+| Amber | Review before shipping | Only medium or low findings |
+| Green | No known issues found | Every scanner finished and found nothing |
+| Grey | Scan incomplete | A scanner did not finish or files were skipped |
+
+Green means **No known issues found** and nothing more. ShipSafe never says the code is safe or secure: it only covers what its four scanners look at. A verdict ShipSafe does not recognise is shown grey, never green.
+
+### Fix these first
+
+Below the counts, the report shows **Fix these first**: at most three findings, chosen by severity, and inside one severity a leaked secret or a package missing from the public registry comes before anything else. Severity always decides first, so a low-severity secret is never promoted above a medium finding of another kind. Every remaining finding is listed under **All other findings**, worst severity first, so each finding appears exactly once on the page.
+
+The ordering lives in `frontend/src/priority.ts` and is covered by `frontend/tests/priority.spec.ts`, which runs without a backend.
 
 ## Architecture
 

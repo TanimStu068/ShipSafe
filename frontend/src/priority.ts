@@ -1,0 +1,126 @@
+/**
+ * Pure rules for the Report screen: which traffic light a verdict gets, and
+ * which findings are worth fixing first.
+ *
+ * Kept free of React and of the network so the rules can be tested on their
+ * own, without a backend.
+ */
+
+import type { Finding, Severity } from "./api";
+
+export type Light = "red" | "amber" | "green" | "grey";
+
+/** Worst first, so a list reads in the order that matters. */
+export const SEVERITY_RANK: Record<Severity, number> = {
+  critical: 0,
+  high: 1,
+  medium: 2,
+  low: 3,
+};
+
+/** The lamps, in the order a traffic light shows them. */
+export const LIGHTS: Light[] = ["red", "amber", "green", "grey"];
+
+export const LIGHT_COLOUR: Record<Light, string> = {
+  red: "#F0616D",
+  amber: "#F2B84B",
+  green: "#46C08A",
+  grey: "#9FB0CC",
+};
+
+export const LIGHT_NAME: Record<Light, string> = {
+  red: "Red",
+  amber: "Amber",
+  green: "Green",
+  grey: "Grey",
+};
+
+/**
+ * The lamp for a verdict. Anything that is not one of the three known
+ * "finished" verdicts is grey: an unrecognised verdict must never be shown as
+ * green, so an unknown value fails closed to "incomplete".
+ */
+export function verdictLight(verdict: string): Light {
+  if (verdict === "Do not ship") return "red";
+  if (verdict === "Review before shipping") return "amber";
+  if (verdict === "No known issues found") return "green";
+  return "grey";
+}
+
+/** An icon for each lamp, so the verdict never relies on colour alone. */
+export const LIGHT_ICON: Record<Light, string> = {
+  red: "✕",
+  amber: "!",
+  green: "✓",
+  grey: "…",
+};
+
+/** What the lamp says, in ShipSafe's own words. Never "safe" or "secure". */
+export const LIGHT_TEXT: Record<Light, string> = {
+  red: "Do not ship",
+  amber: "Review before shipping",
+  green: "No known issues found",
+  grey: "Scan incomplete",
+};
+
+/** A secret found in the code: the value is already out of the file. */
+export function isLeakedSecret(finding: Finding): boolean {
+  return finding.scanner === "secrets";
+}
+
+/**
+ * A package that is not on the public registry. It may be private or
+ * misspelled; ShipSafe does not claim more than that.
+ */
+export function isMissingPackage(finding: Finding): boolean {
+  return finding.scanner === "packages" && finding.rule === "package-not-found";
+}
+
+/**
+ * Sort key for "Fix these first".
+ *
+ * Severity decides first, so a critical finding is never pushed below a low
+ * one. Inside one severity, a leaked secret or a missing package comes before
+ * anything else, because both are about something already exposed or already
+ * broken rather than about a pattern that could be improved.
+ */
+export function fixFirstRank(finding: Finding): number {
+  return isLeakedSecret(finding) || isMissingPackage(finding) ? 0 : 1;
+}
+
+/**
+ * Order findings for the "Fix these first" list, keeping the report's own
+ * order for findings that tie. The input is not modified.
+ */
+export function sortForFixFirst(findings: Finding[]): Finding[] {
+  return findings
+    .map((finding, index) => ({ finding, index }))
+    .sort((left, right) => {
+      const bySeverity =
+        SEVERITY_RANK[left.finding.severity] - SEVERITY_RANK[right.finding.severity];
+      if (bySeverity !== 0) return bySeverity;
+      const byClass = fixFirstRank(left.finding) - fixFirstRank(right.finding);
+      if (byClass !== 0) return byClass;
+      return left.index - right.index;
+    })
+    .map((entry) => entry.finding);
+}
+
+export const MAX_FIX_FIRST = 3;
+
+/**
+ * Split findings into the few worth fixing first and everything else. The
+ * "first" list is never longer than `max`; the rest keeps its original order.
+ */
+export function splitFixFirst(
+  findings: Finding[],
+  max: number = MAX_FIX_FIRST,
+): { first: Finding[]; rest: Finding[] } {
+  const ordered = sortForFixFirst(findings);
+  const chosen = ordered.slice(0, Math.max(0, max));
+  const chosenIds = new Set(chosen.map((finding) => finding.id));
+  return {
+    first: chosen,
+    rest: findings.filter((finding) => !chosenIds.has(finding.id)),
+  };
+}

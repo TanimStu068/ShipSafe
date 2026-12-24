@@ -16,8 +16,9 @@ import {
   SEVERITY_ORDER,
   SeverityBadge,
   VERDICT_HELP,
-  VerdictBadge,
 } from "../components/ui";
+import { TrafficLight } from "../components/TrafficLight";
+import { splitFixFirst } from "../priority";
 import { useScanReport } from "./ProgressScreen";
 
 type ReportProps = {
@@ -68,7 +69,7 @@ export function ReportScreen({
           detail="None of the four scanners reported anything for this code."
         />
       ) : (
-        <FindingsList findings={report.findings} onOpenFinding={onOpenFinding} />
+        <PrioritisedFindings findings={report.findings} onOpenFinding={onOpenFinding} />
       )}
 
       <NotesPanel report={report} />
@@ -169,9 +170,7 @@ function VerdictPanel({ report }: { report: ScanReport }) {
   return (
     <Panel className="flex flex-col gap-4">
       <Heading level={1}>Verdict</Heading>
-      <div>
-        <VerdictBadge verdict={report.verdict} large />
-      </div>
+      <TrafficLight verdict={report.verdict} />
       <p className="text-[#9FB0CC]">{VERDICT_HELP[report.verdict] ?? ""}</p>
 
       <ul aria-label="Scanner results" className="flex flex-col">
@@ -218,22 +217,69 @@ function CountsPanel({ report }: { report: ScanReport }) {
   );
 }
 
-function FindingsList({
+/**
+ * "Fix these first" (at most three findings) and everything else below it.
+ *
+ * The short list is chosen by severity, with leaked secrets and missing
+ * packages first inside one severity. The rest keeps the order the API
+ * returned, worst severity first.
+ */
+function PrioritisedFindings({
   findings,
   onOpenFinding,
 }: {
   findings: Finding[];
   onOpenFinding: (findingId: string) => void;
 }) {
+  const { first, rest } = splitFixFirst(findings);
+  return (
+    <>
+      <FindingsList
+        title="Fix these first"
+        description={
+          "The findings most worth acting on: worst severity first, and inside " +
+          "one severity a leaked secret or a package missing from the public " +
+          "registry comes before anything else."
+        }
+        listLabel="Fix these first"
+        findings={first}
+        onOpenFinding={onOpenFinding}
+      />
+      {rest.length > 0 && (
+        <FindingsList
+          title="All other findings"
+          description="Every remaining finding, worst severity first."
+          listLabel="All other findings"
+          findings={rest}
+          onOpenFinding={onOpenFinding}
+        />
+      )}
+    </>
+  );
+}
+
+function FindingsList({
+  title,
+  description,
+  listLabel,
+  findings,
+  onOpenFinding,
+}: {
+  title: string;
+  description: string;
+  listLabel: string;
+  findings: Finding[];
+  onOpenFinding: (findingId: string) => void;
+}) {
   return (
     <Panel className="flex flex-col gap-5">
-      <Heading level={2}>Findings, worst first</Heading>
+      <Heading level={2}>{title}</Heading>
+      <p className="text-[#9FB0CC]">{description}</p>
       {/*
-        One flat list in the order the API returns: worst severity first. The
-        list is not grouped by file, because grouping would let a lower
+        One flat list, never grouped by file: grouping would let a lower
         severity finding sit above a higher one.
       */}
-      <ul className="flex flex-col gap-3">
+      <ul aria-label={listLabel} className="flex flex-col gap-3">
         {findings.map((finding) => (
           <li key={finding.id}>
             <button
