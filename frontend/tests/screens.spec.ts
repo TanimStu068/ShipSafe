@@ -256,6 +256,46 @@ test.describe("ShipSafe screens", () => {
     expect(await hasHorizontalOverflow(page)).toBe(false);
   });
 
+  test("Finding shows the fixed story in English and in Bangla", async ({ page }) => {
+    await scanAndOpenReport(page, riskyZip());
+    await page.getByRole("button", { name: /Open finding/ }).first().click();
+
+    await expect(page.getByRole("heading", { name: "The story" })).toBeVisible();
+    // Asserted as terms of the story's own definition list, because the page
+    // also has a "How to fix it" heading for the explanation further down.
+    await expect(page.getByRole("term").filter({ hasText: "What is wrong" })).toBeVisible();
+    await expect(
+      page.getByRole("term").filter({ hasText: "What an attacker could do" }),
+    ).toBeVisible();
+    await expect(page.getByRole("term").filter({ hasText: "How to fix it" })).toBeVisible();
+
+    // The story says the shell reads the command line before running it, and
+    // tells the reader to pass a list of words instead.
+    await expect(
+      page.getByText(/asks the shell to read the command line first/),
+    ).toBeVisible();
+    await expect(page.getByText(/Pass the command as a list of words/)).toBeVisible();
+
+    await page.getByRole("button", { name: "বাংলা" }).click();
+
+    await expect(page.getByRole("heading", { name: "গল্প" })).toBeVisible();
+    await expect(page.getByRole("term").filter({ hasText: "কী ভুল" })).toBeVisible();
+    await expect(
+      page.getByRole("term").filter({ hasText: "আক্রমণকারী কী করতে পারে" }),
+    ).toBeVisible();
+    await expect(page.getByRole("term").filter({ hasText: "কীভাবে ঠিক করবেন" })).toBeVisible();
+    await expect(page.getByText(/কমান্ড লাইনটি আগে শেলকে পড়তে/)).toBeVisible();
+    expect(await hasHorizontalOverflow(page)).toBe(false);
+
+    // The story is ShipSafe's own fixed text: it never carries a claim that the
+    // code is safe or secure, and it never shows something to copy and run.
+    const body = (await page.locator("body").innerText()).toLowerCase();
+    expect(body).not.toContain("is safe");
+    expect(body).not.toContain("is secure");
+    expect(body).not.toContain("safe to ship");
+    expect(body).not.toContain("<script");
+  });
+
   test("The explanation says whether a model or ShipSafe's own text wrote it", async ({
     page,
   }) => {

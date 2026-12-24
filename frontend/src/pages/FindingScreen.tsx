@@ -33,9 +33,39 @@ type FindingProps = {
 
 const LANGUAGES: Language[] = ["en", "bn"];
 
+type StoryLabel = {
+  heading: string;
+  note: string;
+  wrong: string;
+  attack: string;
+  fix: string;
+};
+
 const LANGUAGE_LABEL: Record<Language, string> = {
   en: "English",
   bn: "বাংলা",
+};
+
+/**
+ * Headings for ShipSafe's fixed story. The story text itself is written in the
+ * language the reader chose; these labels follow the same choice so a Bangla
+ * reader is not asked to switch back to English to find the three parts.
+ */
+const STORY_LABEL: Record<Language, StoryLabel> = {
+  en: {
+    heading: "The story",
+    note: "The same story for every project, written by ShipSafe. It is not written by a model, and it is the same whether or not one is set up.",
+    wrong: "What is wrong",
+    attack: "What an attacker could do",
+    fix: "How to fix it",
+  },
+  bn: {
+    heading: "গল্প",
+    note: "প্রতিটি প্রজেক্টের জন্য একই গল্প, ShipSafe নিজে লিখেছে। এটি কোনো মডেল লেখেনি, এবং মডেল সেট করা থাকুক বা না থাকুক, গল্পটি একই থাকে।",
+    wrong: "কী ভুল",
+    attack: "আক্রমণকারী কী করতে পারে",
+    fix: "কীভাবে ঠিক করবেন",
+  },
 };
 
 /**
@@ -209,7 +239,7 @@ export function FindingScreen({
 
       <Panel className="flex flex-col gap-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <Heading level={2}>Why it matters</Heading>
+          <Heading level={2}>{STORY_LABEL[language].heading}</Heading>
           <div
             role="group"
             aria-label="Explanation language"
@@ -226,6 +256,41 @@ export function FindingScreen({
             ))}
           </div>
         </div>
+        <p className="text-sm text-[#9FB0CC]">{STORY_LABEL[language].note}</p>
+        {explaining ? (
+          <p role="status" aria-live="polite" className="text-[#9FB0CC]">
+            Loading the story…
+          </p>
+        ) : explainError || !explanation ? (
+          <p className="text-[#9FB0CC]">
+            The story could not be loaded, so it is left out here.
+          </p>
+        ) : (
+          <dl className="flex flex-col gap-3">
+            <div className="flex flex-col gap-1">
+              <dt className="text-sm font-semibold text-[#9FB0CC]">
+                {STORY_LABEL[language].wrong}
+              </dt>
+              <dd>{explanation.story.wrong}</dd>
+            </div>
+            <div className="flex flex-col gap-1">
+              <dt className="text-sm font-semibold text-[#9FB0CC]">
+                {STORY_LABEL[language].attack}
+              </dt>
+              <dd>{explanation.story.attack}</dd>
+            </div>
+            <div className="flex flex-col gap-1">
+              <dt className="text-sm font-semibold text-[#9FB0CC]">
+                {STORY_LABEL[language].fix}
+              </dt>
+              <dd>{explanation.story.fix}</dd>
+            </div>
+          </dl>
+        )}
+      </Panel>
+
+      <Panel className="flex flex-col gap-4">
+        <Heading level={2}>Why it matters</Heading>
 
         {explaining ? (
           <p role="status" aria-live="polite" className="text-[#9FB0CC]">

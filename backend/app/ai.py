@@ -30,6 +30,7 @@ from typing import Any, Protocol
 
 from .config import AiSettings, load_ai_settings
 from .explanations import MAX_FIELD_CHARS, RuleHelp, normalise_language, rule_help
+from .stories import RuleStory, rule_story
 from .masking import REDACTED, redact
 from .models import Finding
 from .scanners.secrets import secret_values_in_line
@@ -105,21 +106,29 @@ class UrllibTransport:
 
 @dataclass(frozen=True)
 class Explanation:
-    """What the Finding screen shows: three fields and where they came from."""
+    """What the Finding screen shows: the short fields, where they came from,
+    and ShipSafe's own fixed story for the rule.
+
+    ``story`` is always ShipSafe's own hand-written text. It is never produced
+    by a model, so the plain-language story works with no AI configured and
+    cannot be changed by anything in the scanned project.
+    """
 
     title: str
     why: str
     fix: str
     source: str
     language: str
+    story: RuleStory
 
-    def as_dict(self) -> dict[str, str]:
+    def as_dict(self) -> dict[str, object]:
         return {
             "title": self.title,
             "why": self.why,
             "fix": self.fix,
             "source": self.source,
             "language": self.language,
+            "story": self.story.as_dict(),
         }
 
 
@@ -131,6 +140,7 @@ def builtin_explanation(rule: str, language: str) -> Explanation:
         fix=help_text.fix,
         source=SOURCE_BUILTIN,
         language=normalise_language(language),
+        story=rule_story(rule, language),
     )
 
 
@@ -247,12 +257,14 @@ def explain_finding(
         return builtin_explanation(finding.rule, language)
 
     # The answer is untrusted text, so it is masked again before it is shown.
+    # The story is ShipSafe's own fixed text and does not come from the model.
     return Explanation(
         title=redact(title, secret_values_in_line(title)),
         why=redact(why, secret_values_in_line(why)),
         fix=redact(fix, secret_values_in_line(fix)),
         source=SOURCE_AI,
         language=language,
+        story=rule_story(finding.rule, language),
     )
 
 
@@ -261,6 +273,7 @@ __all__ = [
     "Explanation",
     "ExplainerUnavailable",
     "JsonTransport",
+    "RuleStory",
     "REDACTED",
     "SOURCE_AI",
     "SOURCE_BUILTIN",

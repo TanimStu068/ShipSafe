@@ -59,7 +59,7 @@ Important interpretation rules:
 1. **Find** — enter a public `https://github.com/<owner>/<repo>` URL or upload a ZIP.
 2. **Follow** — watch the four scanner states update on the Progress screen.
 3. **Understand** — read the traffic light, the severity counts, the "Fix these first" list, and every other finding below it.
-4. **Explain** — open a finding for its masked source line, why it matters, and how to fix it.
+4. **Explain** — open a finding for its masked source line, the fixed story, why it matters, and how to fix it.
 5. **Act** — press **Generate fix** for a reviewed patch, or copy the “Fix with Puku” prompt into a coding agent.
 6. **Prove** — scan again and compare fixed, remaining, new, and not-confirmed-fixed findings.
 
@@ -83,6 +83,25 @@ Green means **No known issues found** and nothing more. ShipSafe never says the 
 Below the counts, the report shows **Fix these first**: at most three findings, chosen by severity, and inside one severity a leaked secret or a package missing from the public registry comes before anything else. Severity always decides first, so a low-severity secret is never promoted above a medium finding of another kind. Every remaining finding is listed under **All other findings**, worst severity first, so each finding appears exactly once on the page.
 
 The ordering lives in `frontend/src/priority.ts` and is covered by `frontend/tests/priority.spec.ts`, which runs without a backend.
+
+### The fixed story on every finding
+
+Every rule ShipSafe can report carries a short plain story, written by hand in English and in Bangla, in `backend/app/stories.py`. It answers three questions a beginner can follow:
+
+| Part | Question |
+|---|---|
+| What is wrong | What the code does, in everyday words |
+| What an attacker could do | The risk, described without showing anything to copy and run |
+| How to fix it | The repair, described without working exploit code |
+
+The story is fixed text:
+
+- it works with no AI model configured and no network, so the Finding screen never depends on a model to say what a finding means;
+- it is the same for every project, because it is ShipSafe's own text and is never read from the scanned project — a comment in scanned code cannot change it;
+- it is never written by a model, even when a model is configured. The model's text is used only for the separate "Why it matters" and "How to fix it" panels, and the API response carries `story` alongside it;
+- a rule with no written story yet gets a fixed fallback that says so, in both languages, rather than a guess.
+
+`POST /api/findings/{finding_id}/explain` returns `story` as `{"wrong", "attack", "fix"}` in the requested language. Coverage is enforced by tests: every rule in `backend/app/explanations.py` and every rule in `backend/app/rules/*.yml` must have both languages, and the text is checked for banned claims and for exploit markers.
 
 ## Architecture
 
@@ -291,6 +310,7 @@ ShipSafe/
 │   │   ├── ai.py                    Optional model explainer
 │   │   ├── fixes.py                  Generate fix: rules, model, temp copy, rescan
 │   │   ├── explanations.py          Built-in English and Bangla text
+│   │   ├── stories.py                Fixed plain story per rule, English and Bangla
 │   │   ├── db.py                    SQLite storage and migration
 │   │   ├── progress.py              Bounded progress-job store
 │   │   ├── cli.py                   `shipsafe scan` command

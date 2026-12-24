@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from app.ai import (
     SOURCE_AI,
@@ -26,6 +28,12 @@ from app.ai import (
 )
 from app.config import AiSettings
 from app.explanations import LANGUAGES, RULE_HELP, normalise_language, rule_help
+from app.stories import (
+    MAX_STORY_FIELD_CHARS,
+    RULE_STORY,
+    known_rules as known_story_rules,
+    rule_story,
+)
 from app.models import Finding, ScannerName, Severity, make_fingerprint
 
 SECRET_VALUE = "AKIA" + "QWERTYUIOPASDFGH"
@@ -69,6 +77,19 @@ def answer(title: str, why: str, fix: str) -> dict[str, Any]:
     return {"choices": [{"message": {"content": json.dumps({"title": title, "why": why, "fix": fix})}}]}
 
 
+RULES_DIR = Path(__file__).resolve().parents[1] / "app" / "rules"
+
+
+def bundled_rule_ids() -> tuple[str, ...]:
+    """Every rule id in ShipSafe's own Semgrep rule files."""
+    ids: list[str] = []
+    for path in sorted(RULES_DIR.glob("*.yml")):
+        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+        for rule in document.get("rules", []):
+            ids.append(str(rule["id"]))
+    return tuple(ids)
+
+
 def configured(**overrides: str) -> AiSettings:
     values = {
         "base_url": "https://models.example/v1",
@@ -80,6 +101,76 @@ def configured(**overrides: str) -> AiSettings:
 
 
 # --- Built-in text ---------------------------------------------------------
+
+
+def test_every_rule_has_a_story_in_english_and_bangla() -> None:
+    assert known_story_rules() == tuple(sorted(RULE_HELP))
+    for rule, entry in RULE_STORY.items():
+        assert set(entry) == {"en", "bn"}, rule
+        for language in LANGUAGES:
+            story = entry[language]
+            assert story.wrong.strip(), rule
+            assert story.attack.strip(), rule
+            assert story.fix.strip(), rule
+
+
+def test_every_bundled_semgrep_rule_has_a_story() -> None:
+    for rule in bundled_rule_ids():
+        assert rule in RULE_STORY, rule
+
+
+def test_a_story_is_short_and_beginner_readable() -> None:
+    for rule in RULE_STORY:
+        for language in LANGUAGES:
+            story = rule_story(rule, language)
+            for field in (story.wrong, story.attack, story.fix):
+                assert len(field) <= MAX_STORY_FIELD_CHARS, rule
+                # A short story is a few plain sentences, not one long paragraph.
+                assert len(field.split()) <= 60, rule
+
+
+def test_a_story_never_claims_safe_or_secure_and_never_says_malware() -> None:
+    for rule in RULE_STORY:
+        for language in LANGUAGES:
+            story = rule_story(rule, language)
+            assert answer_is_acceptable(story.wrong, story.attack, story.fix), rule
+            assert "malware" not in f"{story.wrong} {story.attack} {story.fix}".lower(), rule
+
+
+def test_a_story_carries_no_working_exploit_code() -> None:
+    # A story may name an API such as JSON.parse, but it must never ship a
+    # payload a reader could copy and run: no shell metacharacter sequence, no
+    # script tag, and no statement terminator that would end a query.
+    forbidden = ("<script", "javascript:", "'; drop", '"; drop', "&& ", "; rm ", "$(", "`")
+    for rule in RULE_STORY:
+        for language in LANGUAGES:
+            story = rule_story(rule, language)
+            combined = f"{story.wrong} {story.attack} {story.fix}".lower()
+            for marker in forbidden:
+                assert marker not in combined, (rule, language, marker)
+
+
+def test_bangla_story_is_not_the_english_story() -> None:
+    for rule in RULE_STORY:
+        english = rule_story(rule, "en")
+        bangla = rule_story(rule, "bn")
+        assert bangla.wrong != english.wrong, rule
+        assert bangla.attack != english.attack, rule
+        assert bangla.fix != english.fix, rule
+
+
+def test_an_unknown_rule_gets_the_fallback_story_in_both_languages() -> None:
+    english = rule_story("a-rule-that-does-not-exist", "en")
+    bangla = rule_story("a-rule-that-does-not-exist", "bn")
+    assert english.wrong and bangla.wrong
+    assert english.attack and bangla.attack
+    assert english.fix and bangla.fix
+    assert english.wrong != bangla.wrong
+
+
+def test_an_unsupported_language_gets_the_english_story() -> None:
+    assert rule_story("jwt", "fr") == rule_story("jwt", "en")
+    assert rule_story("jwt", None) == rule_story("jwt", "en")
 
 
 def test_every_rule_has_english_and_bangla_text() -> None:
@@ -333,8 +424,29 @@ def test_a_fenced_json_answer_is_accepted() -> None:
 
 
 def test_the_explanation_shape_is_fixed() -> None:
-    result = Explanation("t", "w", "f", SOURCE_BUILTIN, "en")
-    assert set(result.as_dict()) == {"title", "why", "fix", "source", "language"}
+    result = Explanation("t", "w", "f", SOURCE_BUILTIN, "en", rule_story("jwt", "en"))
+    assert set(result.as_dict()) == {
+        "title",
+        "why",
+        "fix",
+        "source",
+        "language",
+        "story",
+    }
+    assert set(result.as_dict()["story"]) == {"wrong", "attack", "fix"}
+
+
+def test_the_story_is_shipsafes_own_text_even_when_a_model_answers() -> None:
+    transport = RecordingTransport(answer("A title", "A why", "A fix"))
+    result = explain_finding(finding(), "en", settings=configured(), transport=transport)
+    assert result.source == SOURCE_AI
+    assert result.story == rule_story(finding().rule, "en")
+
+
+def test_the_story_falls_back_to_the_builtin_text_with_no_model() -> None:
+    result = explain_finding(finding(), "bn", settings=AiSettings("", "", ""))
+    assert result.source == SOURCE_BUILTIN
+    assert result.story == rule_story(finding().rule, "bn")
 
 
 def test_settings_are_read_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -2200,3 +2200,111 @@ update the README, log honestly here, commit and push.
   separate unit runner; the project has no other frontend unit runner.
 - The trial server and trial ZIP lived under `/tmp`; nothing was written into
   this repository by a trial.
+
+## Task 16 - A fixed plain story for every rule (English and Bangla)
+
+**The request**
+For every rule, add a short plain story in English and Bangla saying what is
+wrong, what an attacker could do, and how to fix it. Fixed text, working without
+AI, at a beginner's level, with no working exploit code. Then tests, a real
+trial, README, this report, commit and push.
+
+**What was built**
+- `backend/app/stories.py` (new). One `RuleStory` per rule with three parts —
+  `wrong`, `attack`, `fix` — in English and in Bangla, for all 32 rules
+  ShipSafe can report: 10 secret rules, 6 package rules, the known-vulnerability
+  rule, 8 Python risky-code rules and 7 JavaScript/TypeScript risky-code rules.
+  An unknown rule gets a fixed fallback story in both languages that says
+  ShipSafe has no written story for it yet, rather than a guess.
+- The story is ShipSafe's own hand-written text. Nothing in it is read from a
+  scanned project and nothing in it comes from a model, so it is identical with
+  or without AI configured, and a comment in scanned code cannot change it.
+- `backend/app/ai.py`: `Explanation` gained a `story` field that is always
+  `rule_story(rule, language)`. On the AI path the model writes only `title`,
+  `why` and `fix`; the story is attached afterwards from ShipSafe's own table.
+- `backend/app/main.py`: `POST /api/findings/{finding_id}/explain` now returns
+  `story` as `{"wrong", "attack", "fix"}` in the requested language. The
+  endpoint still returns the answer on its own and never writes it back to the
+  scan.
+- `frontend/src/api.ts`: `RuleStory` type and the `story` field on
+  `Explanation`.
+- `frontend/src/pages/FindingScreen.tsx`: a new "The story" panel above "Why it
+  matters", with the English/Bangla switch moved up to it, and the three parts
+  as a definition list whose labels follow the chosen language. When the
+  explanation cannot be loaded, the panel says the story could not be loaded
+  rather than inventing one.
+
+**House rules kept by the text**
+- No working exploit code. Stories name the risk and the repair; they never
+  show a payload a reader could copy and run. No script tags, no shell
+  metacharacter sequences, no statement terminators.
+- No claim that code is safe or secure, and never the word "malware".
+- Beginner level: everyday words, a few short sentences per part.
+
+**Verification**
+- Backend, from `backend/`: `../.venv/bin/python -m pytest -q` —
+  **718 passed, 1 warning in 50.37s**, exit 0. The suite was 708 before this
+  task; the 10 new cases are listed below.
+- `frontend`: `npx tsc --noEmit` exit 0, `npm run build` exit 0, producing
+  `dist/index.html` and assets.
+- Playwright, full suite against a backend started for this task on port 8098
+  with a trial database under `/tmp`: **110 passed (1.9m)**, exit 0, across
+  `phone-360` and desktop. The suite was 108 before this task; the 2 new cases
+  are the story journey on each project.
+
+**Real trial, in detail**
+- A ZIP holding one risky line (`subprocess.check_output("tar " + filename,
+  shell=True)`) was scanned through the real API. The report came back
+  `Do not ship` with one finding, `python-subprocess-shell-true`.
+- `POST /api/findings/{id}/explain` with `{"language": "en"}` returned
+  `source: builtin` and a `story` whose `wrong` reads "The program starts
+  another program, but asks the shell to read the command line first, and part
+  of that line comes from outside", with `attack` and `fix` filled in.
+- The same request with `{"language": "bn"}` returned the Bangla story, with
+  the same three parts. No model was configured for the trial, which is the
+  point: the story does not need one.
+- In the browser, the Finding screen showed "The story" with the three labelled
+  parts, and after pressing বাংলা it showed "গল্প" with the Bangla labels and
+  the Bangla text, at 360 px and at 1280 px, with no horizontal overflow.
+
+**Tests**
+- `backend/tests/test_ai_explainer.py` (10 new cases): every rule has a story
+  in both languages; the story rule set matches the explanation rule set; every
+  bundled Semgrep rule in `backend/app/rules/*.yml` has a story; every story
+  part is short and within `MAX_STORY_FIELD_CHARS`; no story makes a claim
+  ShipSafe does not make and none says "malware"; no story carries an exploit
+  marker; the Bangla story is not the English story; an unknown rule gets the
+  fallback story in both languages; an unsupported language falls back to
+  English; the `Explanation` shape is fixed at
+  `{title, why, fix, source, language, story}`; and the story is ShipSafe's own
+  text both when a model answers and when none is configured.
+- `frontend/tests/screens.spec.ts` (1 new case, run on both projects): the
+  story panel shows its three labelled parts in English, switches to Bangla
+  labels and Bangla text, does not overflow at 360 px, and carries no claim
+  that the code is safe or secure and no script tag.
+
+**Errors and fixes**
+- The first full backend run failed on one case,
+  `test_the_explanation_shape_is_fixed`: it constructed `Explanation` with the
+  old five arguments. The test now passes a story and asserts the six-key
+  shape and the three story keys.
+- A story drafted for `python-eval-exec` used the phrase "safe literal reader".
+  The word "safe" is a claim ShipSafe does not make, so the phrase was changed
+  to "literal reader" and the banned-wording test now covers every story.
+- The first browser test asserted `getByText("How to fix it")`, which matched
+  both the story's own label and the existing "How to fix it" heading further
+  down the page, so Playwright reported a strict-mode violation on both
+  projects. The assertions now match the story's labels as definition terms,
+  which cannot collide with a heading.
+
+**Not done, or worth knowing**
+- The story is fixed text per rule. It does not describe the specific value,
+  file or line in a finding, because it is written without seeing the scanned
+  project; the masked line and the file/line are shown separately on the same
+  screen.
+- Stories are written for the 32 rules ShipSafe currently ships. A new rule
+  added later without a story gets the fallback story, and the coverage tests
+  in `test_ai_explainer.py` fail until one is written.
+- The trial server, trial database and trial ZIP lived under `/tmp`; nothing
+  was written into this repository by a trial. The trial server was stopped
+  after the run.

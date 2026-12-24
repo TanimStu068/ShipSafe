@@ -383,12 +383,15 @@ def create_app() -> FastAPI:
         }
 
     @app.post(f"{API_PREFIX}/findings/{{finding_id}}/explain")
-    def explain(finding_id: str, payload: ExplainRequest, request: Request) -> dict[str, str]:
+    def explain(finding_id: str, payload: ExplainRequest, request: Request) -> dict[str, object]:
         """Explain one stored finding in English or Bangla.
 
         The explainer only writes words about a finding that already exists.
         It cannot change the verdict, the counts or the findings, so the answer
         is returned on its own and is never written back to the scan.
+
+        The answer carries ShipSafe's own fixed ``story`` for the rule as well,
+        so the plain-language story is present whether or not a model is set.
         """
         require_login(request, load_settings(), sessions)
         record = store.get_finding(finding_id)

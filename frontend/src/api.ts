@@ -70,6 +70,12 @@ export type JobState = "waiting" | "running" | "ok" | "failed";
 
 export type Language = "en" | "bn";
 
+export type RuleStory = {
+  wrong: string;
+  attack: string;
+  fix: string;
+};
+
 export type Explanation = {
   title: string;
   why: string;
@@ -77,6 +83,11 @@ export type Explanation = {
   /** "ai" when a model wrote it, "builtin" when ShipSafe's own text was used. */
   source: "ai" | "builtin";
   language: Language;
+  /**
+   * ShipSafe's own fixed story for the rule, in the requested language. It is
+   * never written by a model, so it is the same with or without AI configured.
+   */
+  story: RuleStory;
 };
 
 export type Languages = {
