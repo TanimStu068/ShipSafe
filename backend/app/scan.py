@@ -1,10 +1,11 @@
 """Runs the scanners over an intake result and turns that into a stored scan.
 
-The secrets scanner needs no network. The package and vulnerability scanners
-call the public npm registry, PyPI and OSV; if any of those calls fail the
-scanner is marked failed, and the verdict becomes "Scan incomplete" unless a
-high or critical finding already blocks shipping. The risky-code scanner is not
-built yet and is reported as ``not_run``.
+The secrets and risky-code scanners need no network. The package and
+vulnerability scanners call the public npm registry, PyPI and OSV. If any
+scanner cannot finish - a registry that could not be reached, Semgrep that is
+missing, times out or could not parse a file - the scanner is marked failed and
+the verdict becomes "Scan incomplete" unless a high or critical finding already
+blocks shipping.
 """
 
 from __future__ import annotations
@@ -15,7 +16,13 @@ from .fetch import SourceTree
 from .manifests import parse_manifests
 from .models import ScanResult, ScannerName, ScannerState
 from .registries import NpmRegistry, OsvClient, PyPiRegistry, TimedCache
-from .scanners import scan_packages, scan_secrets, scan_vulnerabilities
+from .scanners import (
+    RiskyCodeUnavailable,
+    scan_packages,
+    scan_risky_code,
+    scan_secrets,
+    scan_vulnerabilities,
+)
 
 logger = logging.getLogger("shipsafe.scan")
 
@@ -63,11 +70,27 @@ def run_scanners(
                 if outcome.failed:
                     raise _ScannerFailed
             else:
-                result.scanner_states[scanner.value] = ScannerState.NOT_RUN
-                continue
+                outcome = scan_risky_code(files)
+                result.findings.extend(outcome.findings)
+                _add_notes(result, outcome.notes)
+                if outcome.incomplete:
+                    # Part of the code was not parsed, so the scanner did not
+                    # finish checking everything.
+                    raise _ScannerFailed
             result.scanner_states[scanner.value] = ScannerState.OK
         except _ScannerFailed:
             result.scanner_states[scanner.value] = ScannerState.FAILED
+        except RiskyCodeUnavailable:
+            # Semgrep is missing, timed out or answered with something
+            # unexpected. The reason is ShipSafe's own text, not scanned code.
+            logger.error("scanner %s could not run", scanner.value)
+            result.scanner_states[scanner.value] = ScannerState.FAILED
+            _add_notes(
+                result,
+                [
+                    "The risky-code scanner could not run, so risky code was not checked."
+                ],
+            )
         except Exception:
             # The exception text can quote scanned content, so only the
             # scanner name is logged.

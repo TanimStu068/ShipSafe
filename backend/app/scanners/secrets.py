@@ -123,6 +123,16 @@ class SecretCandidate:
     stable_token: str
 
 
+def secret_values_in_line(line: str, path: str = "") -> list[str]:
+    """The secret values found on one source line.
+
+    Another scanner can show a line that also holds a secret - for example a
+    hard-coded signing key that is also risky code - so the values must be
+    masked in that scanner's snippet too.
+    """
+    return [candidate.secret for candidate in _scan_line(line, _is_env_file(path))]
+
+
 def scan_secrets(files: list[tuple[str, str]]) -> list[Finding]:
     """Return masked findings for every secret found in ``(path, text)`` pairs."""
     findings: list[Finding] = []

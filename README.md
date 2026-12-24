@@ -3,9 +3,10 @@
 **AI writes the code. ShipSafe checks it before you ship it.**
 
 > Status: in progress. The backend, password login and React frontend run
-> together on port 8080. Safe intake and three of the four scanners work:
-> secrets, packages and known vulnerabilities. The risky-code scanner is not
-> built yet, so a scan with no findings still reports "Scan incomplete". See
+> together on port 8080. Safe intake and all four scanners work: secrets,
+> packages, known vulnerabilities and risky code. A scan with no findings now
+> reports "No known issues found". The frontend has no scan, report or history
+> screens yet. See
 > [docs/ShipSafe-Blueprint.md](docs/ShipSafe-Blueprint.md) for the plan.
 
 ## What exists now
@@ -24,9 +25,16 @@
   missing, very new, name close to a popular package, install script.
 - Vulnerability scanner that queries OSV for pinned versions and reports each
   advisory with its identifier and severity.
+- Risky-code scanner that runs ShipSafe's own Semgrep rules for Python and
+  JavaScript/TypeScript: SQL built from strings, `eval`, shell commands, TLS
+  checks off, open CORS, a signing key in the source, unescaped HTML.
+- Only ShipSafe's rules run. The target's own rule files, `.semgrepignore`,
+  `.gitignore` and `nosemgrep` comments are ignored, and Semgrep runs with
+  metrics and its version check off.
 - Every registry and OSV call has a timeout and is cached. A network failure
   marks that scanner as failed, so the verdict becomes "Scan incomplete" and
-  never a clean result.
+  never a clean result. Semgrep failing, timing out or not parsing a file does
+  the same.
 - Verdict logic for the four blueprint verdicts.
 - `POST /api/scans`, `GET /api/scans/{id}`, `GET /api/history`, stored in SQLite.
 - `scripts/make_demo.py`, which generates a deliberately flawed app in
@@ -37,6 +45,8 @@
 # 1. Backend dependencies (pinned in backend/requirements.txt)
 python3 -m venv .venv
 .venv/bin/python -m pip install -r backend/requirements.txt
+.venv/bin/python -m pip install -r backend/requirements-semgrep.txt
+.venv/bin/python -m pip install "starlette>=0.40.0,<0.42.0" "pydantic==2.10.4"
 
 # 2. Frontend build (pinned in frontend/package.json and package-lock.json)
 cd frontend && npm ci && npm run build && cd ..
@@ -46,8 +56,13 @@ cd backend
 APP_PASSWORD='choose-a-long-password' ../.venv/bin/python -m app.main
 ```
 
-Open `http://<host>:8080/` and log in with `APP_PASSWORD`.
-`GET /api/health` needs no login, so a Load Balancer probe can use it.
+Open `http://<host>:8080/` and log in with `APP_PASSWORD`. `GET /api/health` needs no login, so a Load Balancer probe can use it.
+
+Semgrep brings its own `starlette` and `pydantic`, so it is installed from its
+own file and the two are re-pinned afterwards; without that step FastAPI
+0.115.6 does not start. `SEMGREP_BIN` overrides the binary when it lives
+somewhere else. Without Semgrep the risky-code scanner reports that it failed
+and the verdict stays "Scan incomplete"; it never reports a clean result.
 
 Copy `.env.example` to `.env` for local settings. `.env` is ignored by git.
 
@@ -58,6 +73,14 @@ cd backend && ../.venv/bin/python -m pytest
 The static-serving tests need `frontend/dist`, so build the frontend first.
 The package and vulnerability tests use recorded responses in
 `backend/tests/fixtures/` and never touch the network.
+The risky-code tests run the real Semgrep binary. They are skipped, never
+passed, when it is not installed.
+
+Every rule has a vulnerable and a safe example in `backend/tests/risky_code/`,
+so a rule that starts matching ordinary code fails the suite:
+```bash
+.venv/bin/semgrep --test --metrics=off --config backend/app/rules backend/tests/risky_code
+```
 
 ## Demo app
 ```bash
@@ -82,7 +105,7 @@ curl -b cookies.txt -X POST http://127.0.0.1:8080/api/scans -F 'upload=@demo.zip
 ShipSafe never says "safe" or "secure". A clean scan only covers what ShipSafe checks.
 
 ## Stack
-React, TypeScript, Vite, Tailwind, Python, FastAPI, SQLite, Semgrep (planned).
+React, TypeScript, Vite, Tailwind, Python, FastAPI, SQLite, Semgrep.
 
 ## Safety
 - ShipSafe reads code. It never runs it and never installs its packages.

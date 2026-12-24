@@ -1,0 +1,11 @@
+# Extra dependency for the risky-code scanner.
+#
+# Install it after backend/requirements.txt:
+#   .venv/bin/python -m pip install -r backend/requirements.txt
+#   .venv/bin/python -m pip install -r backend/requirements-semgrep.txt
+#
+# It is kept in its own file because Semgrep brings its own starlette and
+# pydantic. Installing it in the same resolution as FastAPI would move those
+# two off the versions FastAPI 0.115.6 needs. After installing, re-pin them:
+#   .venv/bin/python -m pip install "starlette>=0.40.0,<0.42.0" "pydantic==2.10.4"
+semgrep==1.190.0

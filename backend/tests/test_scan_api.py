@@ -150,17 +150,60 @@ def test_scan_with_a_secret_is_do_not_ship(logged_in: TestClient) -> None:
     assert FAKE_PASSWORD not in response.text
 
 
-def test_upload_without_a_manifest_is_scan_incomplete(logged_in: TestClient) -> None:
+def test_upload_of_clean_code_reports_no_known_issues(logged_in: TestClient) -> None:
     response = upload(logged_in, zip_bytes({"app.py": "print('hello')\n"}))
     assert response.status_code == 201, response.text
     body = response.json()
-    # The risky-code scanner is not built yet, so the verdict stays incomplete.
-    assert body["verdict"] == "Scan incomplete"
-    assert body["verdict"] not in {"No known issues found", "safe", "secure"}
+    # Every scanner now runs, so a clean file gets the "nothing found" verdict.
+    # The wording never says the code is safe or secure.
+    assert body["verdict"] == "No known issues found"
+    assert body["verdict"] not in {"safe", "secure"}
     assert body["scanner_states"]["secrets"] == "ok"
     assert body["scanner_states"]["packages"] == "ok"
     assert body["scanner_states"]["vulnerabilities"] == "ok"
-    assert body["scanner_states"]["risky_code"] == "not_run"
+    assert body["scanner_states"]["risky_code"] == "ok"
+    assert body["findings"] == []
+
+
+def test_risky_code_finding_reaches_the_api(logged_in: TestClient) -> None:
+    response = upload(
+        logged_in,
+        zip_bytes(
+            {
+                "app/report.py": (
+                    "import subprocess\n"
+                    "\n"
+                    "\n"
+                    "def export(filename):\n"
+                    '    return subprocess.check_output("tar " + filename, shell=True)\n'
+                )
+            }
+        ),
+    )
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["verdict"] == "Do not ship"
+    risky = [item for item in body["findings"] if item["scanner"] == "risky_code"]
+    assert len(risky) == 1
+    assert risky[0]["rule"] == "python-subprocess-shell-true"
+    assert risky[0]["severity"] == "high"
+    assert risky[0]["file"] == "app/report.py"
+    assert risky[0]["line"] == 5
+    assert body["scanner_states"]["risky_code"] == "ok"
+
+
+def test_missing_semgrep_makes_the_scan_incomplete(
+    logged_in: TestClient, monkeypatch
+) -> None:
+    monkeypatch.setenv("SEMGREP_BIN", "/nonexistent/semgrep")
+    response = upload(logged_in, zip_bytes({"app.py": "import os\nos.system('ls')\n"}))
+    assert response.status_code == 201, response.text
+    body = response.json()
+    # The risky-code scanner could not run, so nothing may read as clean.
+    assert body["verdict"] == "Scan incomplete"
+    assert body["scanner_states"]["risky_code"] == "failed"
+    assert any("risky-code scanner could not run" in note for note in body["notes"])
+    assert not [item for item in body["findings"] if item["scanner"] == "risky_code"]
 
 
 def test_findings_are_worst_first(logged_in: TestClient) -> None:

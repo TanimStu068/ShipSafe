@@ -1,0 +1,134 @@
+# ShipSafe's own JavaScript and TypeScript rules for the risky-code scanner.
+#
+# These rules ship with ShipSafe. A scanned project can never add to them,
+# because the scanner passes this directory as the only --config and never
+# writes the target's own rule or ignore files into the scan directory.
+#
+# Every rule has a vulnerable and a safe example in
+# backend/tests/risky_code/javascript.js and javascript.ts, marked with the
+# rule's own id and with the expected-clean marker. The safe example exists so
+# a rule that starts matching ordinary code fails `semgrep --test` instead of
+# reaching a user.
+
+rules:
+  - id: js-sql-string-building
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      A SQL statement is built from a string. Use a parameterised query so the
+      value cannot change the statement.
+    patterns:
+      - pattern-either:
+          - pattern: $Q.query(`...${...}...`, ...)
+          - pattern: $Q.query(`...${...}...`)
+          - pattern: $Q.query("..." + $X, ...)
+          - pattern: $Q.query("..." + $X)
+          - pattern: $Q.execute(`...${...}...`, ...)
+          - pattern: $Q.execute(`...${...}...`)
+          - pattern: $Q.execute("..." + $X, ...)
+          - pattern: $Q.execute("..." + $X)
+          - pattern: $DB.raw(`...${...}...`, ...)
+          - pattern: $DB.raw(`...${...}...`)
+          - pattern: $DB.raw("..." + $X, ...)
+          - pattern: $DB.raw("..." + $X)
+    metadata:
+      shipsafe-severity: high
+
+  - id: js-eval-and-function-constructor
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      eval, new Function or a string setTimeout runs text as code. Parse the
+      value instead.
+    pattern-either:
+      - pattern: eval(...)
+      - pattern: new Function(...)
+      - pattern: setTimeout("...", ...)
+      - pattern: setInterval("...", ...)
+    metadata:
+      shipsafe-severity: high
+
+  - id: js-shell-command
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      The command is run through a shell, so a value in it can run another
+      command. Use execFile or spawn with an argument list.
+    pattern-either:
+      - pattern: exec(...)
+      - pattern: execSync(...)
+      - pattern: $CP.exec(...)
+      - pattern: $CP.execSync(...)
+    metadata:
+      shipsafe-severity: high
+
+  - id: js-tls-verification-disabled
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      TLS certificate verification is switched off, so the connection accepts
+      any certificate. Leave verification on.
+    pattern-either:
+      - pattern: '{..., rejectUnauthorized: false, ...}'
+      - pattern: '{rejectUnauthorized: false, ...}'
+      - pattern: '{rejectUnauthorized: false}'
+      - pattern: '{..., rejectUnauthorized: false}'
+      - pattern: '$OBJ.NODE_TLS_REJECT_UNAUTHORIZED = "0"'
+    metadata:
+      shipsafe-severity: high
+
+  - id: js-hardcoded-signing-secret
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      A signing or encryption key is written in the source. Read it from the
+      environment instead.
+    patterns:
+      - pattern-either:
+          - pattern: const $NAME = "$VALUE"
+          - pattern: let $NAME = "$VALUE"
+          - pattern: var $NAME = "$VALUE"
+      - metavariable-regex:
+          metavariable: $NAME
+          regex: (?i)^[A-Za-z0-9_]*(secret|signingkey|signing_key|signkey|sign_key|privatekey|private_key|encryptionkey|encryption_key|apikey|api_key|token)[A-Za-z0-9_]*$
+      - metavariable-regex:
+          metavariable: $VALUE
+          regex: ^.{8,}$
+      - pattern-not: const $NAME = ""
+      - pattern-not: let $NAME = ""
+      - pattern-not: var $NAME = ""
+      - pattern-not: const $NAME = "changeme"
+      - pattern-not: let $NAME = "changeme"
+      - pattern-not: var $NAME = "changeme"
+    metadata:
+      shipsafe-severity: high
+
+  - id: js-unsafe-html
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      HTML is built from a value without escaping, so the value can add markup
+      or script to the page. Set the content as text, or escape it first.
+    pattern-either:
+      - pattern: $EL.innerHTML = ...
+      - pattern: $EL.outerHTML = ...
+      - pattern: document.write(...)
+      - pattern: '$X.dangerouslySetInnerHTML = {__html: ...}'
+      - pattern: '<$TAG dangerouslySetInnerHTML={{__html: ...}} />'
+      - pattern: '<$TAG dangerouslySetInnerHTML={{__html: ...}}>...</$TAG>'
+    metadata:
+      shipsafe-severity: medium
+
+  - id: js-open-cors
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      CORS is opened to every origin. Name the origins that need access.
+    pattern-either:
+      - pattern: $APP.use(cors())
+      - pattern: 'res.setHeader("Access-Control-Allow-Origin", "*")'
+      - pattern: "res.setHeader('Access-Control-Allow-Origin', '*')"
+      - pattern: $RES.header("Access-Control-Allow-Origin", "*")
+      - pattern: $RES.header('Access-Control-Allow-Origin', '*')
+    metadata:
+      shipsafe-severity: medium

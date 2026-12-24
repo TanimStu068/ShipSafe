@@ -1,0 +1,148 @@
+# ShipSafe's own Python rules for the risky-code scanner.
+#
+# These rules ship with ShipSafe. A scanned project can never add to them,
+# because the scanner passes this directory as the only --config and never
+# writes the target's own rule or ignore files into the scan directory.
+#
+# Every rule has a vulnerable and a safe example in
+# backend/tests/risky_code/python.py, marked with "# ruleid:" and "# ok:".
+# The safe example exists so a rule that starts matching ordinary code is
+# caught by `semgrep --test` instead of by a user.
+
+rules:
+  - id: python-sql-string-building
+    languages: [python]
+    severity: ERROR
+    message: >-
+      A SQL statement is built from a string. Use a parameterised query so the
+      value cannot change the statement.
+    # Taint mode is used so a statement built into a variable and executed on a
+    # later line is caught too. A plain string with no interpolation is treated
+    # as a sanitizer, so a constant query and a parameterised query stay clean.
+    mode: taint
+    pattern-sources:
+      - pattern-either:
+          - pattern: '"..." + $X'
+          - pattern: 'f"..."'
+          - pattern: '"..." % $X'
+          - pattern: '"...".format(...)'
+    pattern-sinks:
+      - pattern-either:
+          - pattern: $CUR.execute(...)
+          - pattern: $CUR.executemany(...)
+    pattern-sanitizers:
+      - pattern: '"..."'
+    metadata:
+      shipsafe-severity: high
+
+  - id: python-eval-exec
+    languages: [python]
+    severity: ERROR
+    message: >-
+      eval or exec runs text as code. Parse the value instead.
+    pattern-either:
+      - pattern: eval(...)
+      - pattern: exec(...)
+    metadata:
+      shipsafe-severity: high
+
+  - id: python-subprocess-shell-true
+    languages: [python]
+    severity: ERROR
+    message: >-
+      A subprocess is started through a shell, so a value in the command can
+      run another command. Pass the arguments as a list and leave shell off.
+    patterns:
+      - pattern-either:
+          - pattern: subprocess.run(..., shell=True, ...)
+          - pattern: subprocess.Popen(..., shell=True, ...)
+          - pattern: subprocess.call(..., shell=True, ...)
+          - pattern: subprocess.check_call(..., shell=True, ...)
+          - pattern: subprocess.check_output(..., shell=True, ...)
+    metadata:
+      shipsafe-severity: high
+
+  - id: python-os-system
+    languages: [python]
+    severity: ERROR
+    message: >-
+      os.system runs its argument through a shell. Use subprocess with a list
+      of arguments instead.
+    pattern: os.system(...)
+    metadata:
+      shipsafe-severity: high
+
+  - id: python-tls-verification-disabled
+    languages: [python]
+    severity: ERROR
+    message: >-
+      TLS certificate verification is switched off, so the connection accepts
+      any certificate. Leave verification on.
+    pattern-either:
+      - pattern: requests.get(..., verify=False, ...)
+      - pattern: requests.post(..., verify=False, ...)
+      - pattern: requests.put(..., verify=False, ...)
+      - pattern: requests.delete(..., verify=False, ...)
+      - pattern: requests.request(..., verify=False, ...)
+      - pattern: httpx.get(..., verify=False, ...)
+      - pattern: httpx.post(..., verify=False, ...)
+      - pattern: httpx.Client(..., verify=False, ...)
+      - pattern: ssl._create_unverified_context(...)
+      - pattern: '$CTX.check_hostname = False'
+      - pattern: '$CTX.verify_mode = ssl.CERT_NONE'
+    metadata:
+      shipsafe-severity: high
+
+  - id: python-hardcoded-signing-secret
+    languages: [python]
+    severity: ERROR
+    message: >-
+      A signing or encryption key is written in the source. Read it from the
+      environment instead.
+    patterns:
+      - pattern-either:
+          - pattern: '$NAME = "$VALUE"'
+          - pattern: '$NAME: str = "$VALUE"'
+      - metavariable-regex:
+          metavariable: $NAME
+          regex: (?i)^[A-Za-z0-9_]*(secret|signing_key|sign_key|private_key|encryption_key|api_key|token)[A-Za-z0-9_]*$
+      - metavariable-regex:
+          metavariable: $VALUE
+          regex: ^.{8,}$
+      - pattern-not: '$NAME = ""'
+      - pattern-not: '$NAME = "changeme"'
+      - pattern-not: '$NAME = "change-me"'
+      - pattern-not: '$NAME = "your-secret-here"'
+    metadata:
+      shipsafe-severity: high
+
+  - id: python-unsafe-html
+    languages: [python]
+    severity: WARNING
+    message: >-
+      HTML is built from a value without escaping, so the value can add markup
+      or script to the page. Escape it, or use a template that escapes by
+      default.
+    pattern-either:
+      - pattern: render_template_string(...)
+      - pattern: Markup(...)
+      - pattern: mark_safe(...)
+      - pattern: HTMLResponse($X + ...)
+      - pattern: HTMLResponse(f"...")
+      - pattern: HTMLResponse("..." % ...)
+      - pattern: HTMLResponse("...".format(...))
+    metadata:
+      shipsafe-severity: medium
+
+  - id: python-open-cors
+    languages: [python]
+    severity: WARNING
+    message: >-
+      CORS is opened to every origin. Name the origins that need access.
+    pattern-either:
+      - pattern: CORS($APP)
+      - pattern: CORS($APP, origins="*", ...)
+      - pattern: CORS($APP, allow_origins=["*"], ...)
+      - pattern: CORSMiddleware(..., allow_origins=["*"], ...)
+    metadata:
+      shipsafe-severity: medium

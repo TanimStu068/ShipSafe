@@ -237,3 +237,92 @@ Blueprint sections 3 and 4: parse `package.json` and `requirements.txt`, query n
 - npm publish dates come from a second request per package. A repository with many npm dependencies therefore makes two requests per package.
 - No frontend screen shows these findings yet.
 - The verification servers started earlier in the session (ports 8080, 8081, 8082, 8083 and 8084) were still listening at the end of this task.
+
+---
+
+## Task 4 - Risky-code scanner with ShipSafe's own Semgrep rules (prompt 4)
+
+**Model:** Claude Opus 4.8
+
+**What was asked**
+Blueprint section 3: add Semgrep with ShipSafe's own rules for Python and JavaScript/TypeScript, metrics off, ignoring configuration files from the target. Every rule needs one vulnerable and one safe test example, so false alarms are caught. Then run the tests, try the feature, fix failures, record what really happened, and commit and push to `origin main`.
+
+**What was built**
+- `backend/app/rules/python.yml` - 8 rules: `python-sql-string-building`, `python-eval-exec`, `python-subprocess-shell-true`, `python-os-system`, `python-tls-verification-disabled`, `python-hardcoded-signing-secret` (high), `python-unsafe-html`, `python-open-cors` (medium).
+- `backend/app/rules/javascript.yml` - 7 rules with the same coverage for JavaScript and TypeScript: `js-sql-string-building`, `js-eval-and-function-constructor`, `js-shell-command`, `js-tls-verification-disabled`, `js-hardcoded-signing-secret` (high), `js-unsafe-html`, `js-open-cors` (medium).
+- `backend/tests/risky_code/python.py`, `javascript.js`, `javascript.ts` - every rule has at least one vulnerable and at least one safe example. `semgrep --test` fails when a safe line is flagged or a vulnerable line is missed.
+- `backend/app/scanners/risky_code.py` - copies the code files into a temporary directory ShipSafe owns, runs Semgrep there with `--metrics=off`, `--disable-version-check`, `--no-git-ignore`, `--disable-nosem`, `--novcs` and `--project-root` pinned to that directory, and passes only ShipSafe's rule directory as `--config`.
+- `backend/app/scan.py` - the risky-code scanner now runs. A Semgrep failure, timeout, missing binary or unparsed file marks the scanner `failed`, so the verdict stays "Scan incomplete".
+- `backend/app/scanners/secrets.py` - new `secret_values_in_line`, so the risky-code scanner can mask a secret that sits on a line it reports.
+- `backend/tests/test_risky_code_scanner.py` - 29 tests. `backend/tests/test_scan_api.py` - three tests updated or added.
+- `backend/requirements-semgrep.txt`, and README updates.
+
+**How the target's configuration is kept out**
+- Only files with a Python or JavaScript/TypeScript extension are copied, so the target's `.semgrepignore`, `.gitignore`, `.git` and rule files are never in the scan directory.
+- `--disable-nosem` means a `nosemgrep` comment in the target cannot hide a finding.
+- `--project-root` points at ShipSafe's own directory, so Semgrep never looks for ignore files above it.
+- Every file is named on the command line rather than passing the directory. Passing the directory let Semgrep apply its own skip list, which silently dropped `node_modules`, `vendor`, `dist`, `build`, `.venv`, `.git`, `.tox` and `.yarn`; naming the files removed that.
+- A file ShipSafe wrote that Semgrep does not report as scanned marks the outcome incomplete, so nothing is dropped without ShipSafe knowing.
+
+**What worked**
+- `cd backend && ../.venv/bin/python -m pytest -q` -> 371 passed, exit 0.
+- `.venv/bin/semgrep --test --metrics=off --config backend/app/rules backend/tests/risky_code` -> `15/15: All tests passed`, exit 0.
+- Live scan of the demo ZIP on port 8087 took 7.6 s and returned `Do not ship` with 10 high and 6 medium findings. `risky_code` was `ok` and produced three high findings: `python-sql-string-building` at `app/users.py:8`, `python-subprocess-shell-true` at `app/report.py:8`, `python-hardcoded-signing-secret` at `app/config.py:5`.
+- A ZIP with one clean Python file returned `No known issues found` with all four scanners `ok` and zero findings. The wording does not say "safe" or "secure".
+- A ZIP with an unparseable JavaScript file returned `Scan incomplete` with `risky_code: failed` and a note naming the file.
+- With `SEMGREP_BIN` pointing at a path that does not exist, a scan returned `Scan incomplete`, `risky_code: failed`, the note "The risky-code scanner could not run, so risky code was not checked.", and zero findings.
+- No demo secret appeared in the API response, the server log or SQLite. The risky-code snippet for the signing key showed `SERVICE_TOKEN = "[REDACTED]"`.
+- "malware" does not appear in any response.
+
+**Errors**
+1. Installing Semgrep into the project environment upgraded `starlette` to 1.11.2 and `pydantic` to 2.14.4, and every test that builds the app failed with `TypeError: Router.__init__() got an unexpected keyword argument 'on_startup'`.
+2. `python.yml` did not parse: `ScannerError: mapping values are not allowed here` at line 99. Patterns such as `$CTX.check_hostname = False` and `$NAME: str = "$VALUE"` contain `: ` and must be quoted in YAML.
+3. `javascript.yml` failed the same way at line 74.
+4. `semgrep --test` reported `Found rule id mismatch`: the comment in the test file mentioned `ruleid: <id>` and `ok: <id>`, and Semgrep read the angle brackets as rule names.
+5. `python-hardcoded-signing-secret` missed two of its three vulnerable examples. The name regex required the keyword at a word boundary in a way that rejected a name starting with it, and `SIGNING_KEY` did not match.
+6. `python-sql-string-building` missed `cursor.executemany(f"...", [user_id])`, because the pattern had no argument slot.
+7. `python-sql-string-building` did not see the demo app at all: the query is built into a variable and executed two lines later. With `--project-root` added later the pattern still only matched an inline call.
+8. `js-tls-verification-disabled` missed `process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0"`, because the pattern did not allow a receiver.
+9. `js-unsafe-html` failed validation with `PatternParseError`: `dangerouslySetInnerHTML={{__html: ...}}` is not valid on its own, and `jsx` is not a language name this Semgrep accepts.
+10. `semgrep_executable()` returned None inside the project environment. `Path(sys.executable).resolve()` follows the venv symlink out to the system interpreter, so the binary was looked for in the wrong directory.
+11. One test annotation was wrong: `context = ssl.create_default_context()` was marked as a finding, and Semgrep reported it as an incorrect line.
+12. Passing the scan directory to Semgrep skipped files under `node_modules`, `vendor`, `dist`, `build`, `.venv`, `.git`, `.tox` and `.yarn` with no error and no warning, so a finding there would have been reported as clean.
+13. A file Semgrep could not parse at all (`def f(:`) was reported in `paths.scanned` with no error entry, so an unparseable file could read as checked.
+14. The first live upload returned HTTP 400 "Send a GitHub URL or upload a ZIP file." The endpoint field is `upload`, not `file`; that was my mistake in the curl command, not a product bug.
+
+**Fixes**
+1. Re-pinned `starlette>=0.40.0,<0.42.0` and `pydantic==2.10.4` after installing Semgrep, and moved Semgrep into `backend/requirements-semgrep.txt` with the re-pin step written in both that file and the README. The suite returned to 340 passed.
+2. Quoted every pattern that contains `: ` in both rule files.
+3. Same as 2.
+4. Rewrote the comment so it no longer contains the annotation syntax.
+5. Widened the name regex to `(?i)^[A-Za-z0-9_]*(secret|signing_key|...)[A-Za-z0-9_]*$`, which matches `SIGNING_KEY`, `JWT_SECRET` and `api_key`.
+6. Added `, ...` argument variants to every pattern.
+7. Rewrote the rule in taint mode: sources are string concatenation, f-strings, `%` and `.format()`; sinks are `execute` and `executemany`; a plain string literal is a sanitizer. This catches the variable-built query and still leaves a constant query and a parameterised query clean. The safe examples were extended with a constant built into a variable.
+8. Changed the pattern to `$OBJ.NODE_TLS_REJECT_UNAUTHORIZED = "0"`.
+9. Replaced the invalid pattern with an assignment form and two JSX element forms. Verified that `.jsx` and `.tsx` files are scanned by the `javascript` and `typescript` languages.
+10. Used `os.path.abspath(sys.executable)` instead of `.resolve()`, so the binary is looked for beside the environment that owns it.
+11. Removed the wrong annotation; the test now passes.
+12. Changed the scanner to name every file on the command line. Verified that files under all eight directories are then scanned and reported, and that 4,000 explicit paths still complete in 1.3 s.
+13. Added a check that every file ShipSafe wrote appears in Semgrep's `paths.scanned`; a file that does not is counted as not checked and makes the outcome incomplete.
+14. Used the correct field name.
+
+**Retries**
+- `semgrep --test` was run 14 times: 3 rule-file parse failures, 1 annotation mismatch, 5 rule misses, 1 bad annotation, and 4 clean runs (the last two at 15/15).
+- `pytest` was run 12 times: 1 run broken by the Semgrep install, 1 failure after wiring the scanner in, 1 run of the new test file, and 9 full runs (340, then 369, 371 twice).
+- Live scans were run on ports 8085, 8086 and 8087. 8085 and 8086 were used for the unparseable-file and missing-Semgrep cases, 8087 for the final demo and clean-file checks.
+
+**Tests**
+- `cd backend && ../.venv/bin/python -m pytest -q` -> 371 passed, 1 warning (the same Starlette `anyio` deprecation), exit 0.
+- New coverage in `tests/test_risky_code_scanner.py`: the rule files ship with ShipSafe; `semgrep --test` passes; every one of the 15 rules has both a vulnerable and a safe annotation; SQL from a string is reported and a parameterised query is not; every Python rule fires on its example; every JavaScript rule fires on both the `.js` and the `.ts` example; TypeScript syntax is parsed; severity comes from the rule metadata; non-code files are not scanned; a target `.semgrepignore`, `.gitignore`, `nosemgrep` comment and rule file cannot change the result; metrics and the version check are off; a key in the source is masked in the snippet; a fingerprint survives the line moving; an unparseable file and an unscanned file both make the outcome incomplete; code inside directories Semgrep skips by default is still checked; a path that escapes the scan directory is not written; missing Semgrep, junk output, a Semgrep error, a timeout and missing rule files all raise instead of returning nothing.
+- `tests/test_scan_api.py`: a clean upload now reports "No known issues found"; a risky-code finding reaches the API with its rule, severity, file and line; a missing Semgrep makes the scan incomplete with a note and no risky-code finding.
+- The risky-code tests run the real Semgrep binary and are skipped, never passed, when it is not installed.
+
+**Not done, or worth knowing**
+- The rules are pattern rules, not dataflow analysis across files. A SQL string assembled in one file and executed in another is not detected.
+- The JavaScript SQL rule matches a query built with a template literal or concatenation on the call itself, and does not yet follow a statement built into a variable the way the Python rule does.
+- Only these extensions are checked: `.py`, `.pyi`, `.js`, `.jsx`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.mts`, `.cts`. Other languages are not scanned.
+- Semgrep is an extra install with its own dependencies, and the re-pin step in `backend/requirements-semgrep.txt` is required. Without it FastAPI does not start.
+- The 45 s Semgrep timeout is ShipSafe's own number; the blueprint gives no figure for it.
+- A file that cannot be parsed at all is now counted as not checked, which makes the verdict "Scan incomplete". A file that parses only partly is reported as a warning by Semgrep and is counted the same way.
+- The frontend still has no scan, report or history screens.
+- The earlier verification servers on ports 8080 to 8084 were still listening at the end of this task; the tool refuses to stop them by PID. The servers started for this task, on ports 8085, 8086 and 8087, were stopped.
