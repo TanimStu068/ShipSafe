@@ -3,6 +3,7 @@ import {
   ApiError,
   getScan,
   getScanProgress,
+  startRescan,
   startScan,
   type ScanJob,
   type ScanReport,
@@ -13,7 +14,10 @@ const POLL_INTERVAL_MS = 400;
 const POLL_TIMEOUT_MS = 120_000;
 
 type ProgressProps = {
-  input: { url?: string; file?: File };
+  /** A fresh scan from Home. Absent when this is a rescan of a stored scan. */
+  input?: { url?: string; file?: File };
+  /** The stored scan to repeat. Absent for a fresh scan. */
+  rescanOf?: string;
   onDone: (scanId: string) => void;
   onCancelled: () => void;
   onLoggedOut: () => void;
@@ -25,7 +29,13 @@ type ProgressProps = {
  * The scan runs on the server. This screen only starts it and follows the job,
  * so closing the tab does not stop the scan and reloading does not lose it.
  */
-export function ProgressScreen({ input, onDone, onCancelled, onLoggedOut }: ProgressProps) {
+export function ProgressScreen({
+  input,
+  rescanOf,
+  onDone,
+  onCancelled,
+  onLoggedOut,
+}: ProgressProps) {
   const [job, setJob] = useState<ScanJob | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [timedOut, setTimedOut] = useState(false);
@@ -74,7 +84,10 @@ export function ProgressScreen({ input, onDone, onCancelled, onLoggedOut }: Prog
 
     async function begin() {
       try {
-        const started = await startScan(input);
+        // A rescan repeats the stored repository; a fresh scan sends the input.
+        const started = rescanOf
+          ? await startRescan(rescanOf)
+          : await startScan(input ?? {});
         if (cancelled) return;
         setJob(started);
         timer = window.setTimeout(() => void poll(started.job_id), POLL_INTERVAL_MS);
@@ -94,7 +107,7 @@ export function ProgressScreen({ input, onDone, onCancelled, onLoggedOut }: Prog
       cancelled = true;
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [input, onDone, onLoggedOut]);
+  }, [input, rescanOf, onDone, onLoggedOut]);
 
   if (error) {
     return (
@@ -122,7 +135,11 @@ export function ProgressScreen({ input, onDone, onCancelled, onLoggedOut }: Prog
     <Panel className="flex flex-col gap-5">
       <Heading level={1}>Scanning</Heading>
       <p className="text-[#9FB0CC]" role="status" aria-live="polite">
-        {job ? "ShipSafe is checking the code. Nothing is installed or run." : "Starting the scan…"}
+        {job
+          ? rescanOf
+            ? "ShipSafe is scanning the same repository again. Nothing is installed or run."
+            : "ShipSafe is checking the code. Nothing is installed or run."
+          : "Starting the scan…"}
       </p>
 
       <ul aria-label="Scanner progress" className="flex flex-col">

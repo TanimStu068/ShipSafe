@@ -5,11 +5,11 @@
 > Status: in progress. The backend, password login and React frontend run
 > together on port 8080. Safe intake and all four scanners work: secrets,
 > packages, known vulnerabilities and risky code. A scan with no findings now
-> reports "No known issues found". The Home, Progress, Report, Finding and
-> History screens are built, with loading, empty and error states and a 360 px
-> layout. The explainer works in English and Bangla, with or without a model
-> API. Compare and the GitHub Action are not built yet. See
-> [docs/ShipSafe-Blueprint.md](docs/ShipSafe-Blueprint.md) for the plan.
+> reports "No known issues found". The Home, Progress, Report, Finding,
+> History and Compare screens are built, with loading, empty and error states
+> and a 360 px layout. The explainer works in English and Bangla, with or
+> without a model API. Rescan and comparison are built. The GitHub Action is
+> not. See [docs/ShipSafe-Blueprint.md](docs/ShipSafe-Blueprint.md) for the plan.
 
 ## What exists now
 - FastAPI backend with `GET /api/health`, `POST /api/login`, `POST /api/logout`,
@@ -21,9 +21,10 @@
 - Screens: Home (public GitHub URL or ZIP, Scan button), Progress (the four
   scanners ticking through their states), Report (verdict, severity counts,
   findings worst first), Finding (file and line, masked plain-text snippet,
-  why it matters, suggested fix, a prompt to copy) and History (past scans and
-  the most common problems). Each has loading, empty and error states and the
-  layout has no horizontal overflow at 360 px.
+  why it matters, suggested fix, a prompt to copy), History (past scans and
+  the most common problems) and Compare (fixed, remaining, new, and not
+  confirmed fixed). Each has loading, empty and error states and the layout
+  has no horizontal overflow at 360 px.
 - Scanned content is rendered as plain text only. The Finding explanation and
   suggested fix come from ShipSafe's own table, never from the scanned file.
 - Explainer: `POST /api/findings/{id}/explain` explains one stored finding in
@@ -51,6 +52,14 @@
   the same.
 - Verdict logic for the four blueprint verdicts.
 - `POST /api/scans`, `GET /api/scans/{id}`, `GET /api/history`, stored in SQLite.
+- `POST /api/scans/{id}/rescan` and `POST /api/scans/{id}/rescan/progress` repeat
+  a stored **public GitHub** scan. The URL is rebuilt from the stored source and
+  never read from the request. An uploaded ZIP cannot be rescanned, because its
+  files are deleted when the scan ends; the API answers 409 and the screens say
+  so instead of offering a button that would fail.
+- `GET /api/scans/{new_id}/compare/{old_id}` returns four buckets: `fixed`,
+  `remaining`, `new` and `not_confirmed_fixed`, with counts, plain-language
+  reasons and notes. See "Comparison" below.
 - `POST /api/scans/progress` and `GET /api/scans/progress/{job_id}` run a scan in
   a worker thread so the Progress screen can follow it. The job store keeps
   scanner states and the final scan ID only, never scanned source.
@@ -130,7 +139,7 @@ SHIPSAFE_BASE_URL=http://127.0.0.1:8080 APP_PASSWORD="<your password>" npm test
 ```
 The suite runs at 360 px (phone) and 1280 px (desktop) and covers login,
 URL and ZIP submission, progress, report, finding detail, copy prompt, history,
-loading, empty and error states, reload and logout.
+compare, rescan, loading, empty and error states, reload and logout.
 
 Every rule has a vulnerable and a safe example in `backend/tests/risky_code/`,
 so a rule that starts matching ordinary code fails the suite:
@@ -153,6 +162,34 @@ curl -c cookies.txt -X POST http://127.0.0.1:8080/api/login \
   -H 'Content-Type: application/json' -d '{"password":"<APP_PASSWORD>"}'
 curl -b cookies.txt -X POST http://127.0.0.1:8080/api/scans -F 'upload=@demo.zip'
 ```
+
+## Comparison
+Comparing two scans answers one question: what changed, and can ShipSafe
+actually prove it?
+
+- Findings are matched by **fingerprint**, which is built from the scanner,
+  rule, file and a stable token without the line number. A finding that moves
+  to another line is still the same finding, so it is reported as `remaining`,
+  not as one fixed plus one new.
+- Fingerprints are matched **one to one**, so two identical lines in one file
+  are two findings and fixing one of them is not reported as fixing both.
+- A finding that disappeared is only `fixed` when the newer scan really looked
+  where it was. Every scan stores what each scanner read: checked files,
+  unchecked files, known and checked dependency subjects, and the paths the
+  intake refused.
+- Anything else that disappeared is `not_confirmed_fixed`, with the reason:
+  the scanner failed, the file was skipped, the file was not checked
+  completely, the manifest was not read completely, the dependency was not
+  looked up, or the newer scan has no coverage record at all.
+- A scanner that failed records nothing as checked, so it can never confirm a
+  fix. A deleted file or a dependency removed from a manifest that was read is a
+  real fix.
+- The comparison carries no snippet and no secret. It names findings by rule,
+  file and line only.
+
+Old SQLite databases are migrated in place: `scans.coverage` and
+`findings.subject` are added at startup, and existing scans and findings are
+kept.
 
 ## Verdicts
 | Verdict | Meaning |

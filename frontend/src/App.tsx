@@ -10,6 +10,7 @@ import {
 } from "./api";
 import { LoginScreen } from "./components/LoginScreen";
 import { Button, ErrorBlock, LoadingBlock } from "./components/ui";
+import { CompareScreen } from "./pages/CompareScreen";
 import { FindingScreen } from "./pages/FindingScreen";
 import { HistoryScreen } from "./pages/HistoryScreen";
 import { HomeScreen } from "./pages/HomeScreen";
@@ -27,13 +28,17 @@ type Route =
   | { name: "progress" }
   | { name: "report"; scanId: string }
   | { name: "finding"; scanId: string; findingId: string }
-  | { name: "history" };
+  | { name: "history" }
+  | { name: "compare"; scanId: string; oldId: string };
 
 function parseRoute(pathname: string): Route {
   const parts = pathname.split("/").filter(Boolean);
   if (parts[0] === "history") return { name: "history" };
   if (parts[0] === "progress") return { name: "progress" };
   if (parts[0] === "report" && parts[1]) return { name: "report", scanId: parts[1] };
+  if (parts[0] === "compare" && parts[1] && parts[2]) {
+    return { name: "compare", scanId: parts[1], oldId: parts[2] };
+  }
   if (parts[0] === "finding" && parts[1] && parts[2]) {
     return { name: "finding", scanId: parts[1], findingId: parts[2] };
   }
@@ -44,6 +49,7 @@ function routePath(route: Route): string {
   if (route.name === "history") return "/history";
   if (route.name === "progress") return "/progress";
   if (route.name === "report") return `/report/${route.scanId}`;
+  if (route.name === "compare") return `/compare/${route.scanId}/${route.oldId}`;
   if (route.name === "finding") return `/finding/${route.scanId}/${route.findingId}`;
   return "/";
 }
@@ -58,6 +64,7 @@ export default function App() {
   const [view, setView] = useState<View>({ kind: "loading" });
   const [route, setRoute] = useState<Route>(() => parseRoute(window.location.pathname));
   const [scanInput, setScanInput] = useState<{ url?: string; file?: File } | null>(null);
+  const [rescanOf, setRescanOf] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const navigate = useCallback((next: Route) => {
@@ -144,13 +151,30 @@ export default function App() {
   const startScan = useCallback(
     (input: { url?: string; file?: File }) => {
       setScanInput(input);
+      setRescanOf(null);
       navigate({ name: "progress" });
     },
     [navigate],
   );
 
+  const startRescan = useCallback(
+    (scanId: string) => {
+      setRescanOf(scanId);
+      setScanInput(null);
+      navigate({ name: "progress" });
+    },
+    [navigate],
+  );
+
+  const openCompare = useCallback(
+    (scanId: string, oldId: string) => navigate({ name: "compare", scanId, oldId }),
+    [navigate],
+  );
+
   // A scan can only be followed if it was started from this tab.
   const progressInput = route.name === "progress" ? scanInput : null;
+  const progressRescan = route.name === "progress" ? rescanOf : null;
+  const following = progressInput !== null || progressRescan !== null;
 
   return (
     <div className="mx-auto flex min-h-screen w-full max-w-3xl flex-col gap-6 px-4 py-8 sm:px-5 sm:py-10">
@@ -189,16 +213,17 @@ export default function App() {
         />
       )}
 
-      {view.kind === "ready" && route.name === "progress" && progressInput && (
+      {view.kind === "ready" && route.name === "progress" && following && (
         <ProgressScreen
-          input={progressInput}
+          input={progressInput ?? undefined}
+          rescanOf={progressRescan ?? undefined}
           onDone={(scanId) => navigate({ name: "report", scanId })}
           onCancelled={() => navigate({ name: "home" })}
           onLoggedOut={() => void refresh()}
         />
       )}
 
-      {view.kind === "ready" && route.name === "progress" && !progressInput && (
+      {view.kind === "ready" && route.name === "progress" && !following && (
         <ErrorBlock
           title="No scan to follow"
           detail="This scan was started in another tab or the page was reloaded. Check History for the result."
@@ -213,8 +238,20 @@ export default function App() {
           onOpenFinding={(findingId) =>
             navigate({ name: "finding", scanId: route.scanId, findingId })
           }
+          onRescan={startRescan}
+          onCompare={openCompare}
           onNewScan={() => navigate({ name: "home" })}
           onOpenHistory={() => navigate({ name: "history" })}
+        />
+      )}
+
+      {view.kind === "ready" && route.name === "compare" && (
+        <CompareScreen
+          scanId={route.scanId}
+          oldId={route.oldId}
+          onBackToReport={(scanId) => navigate({ name: "report", scanId })}
+          onNewScan={() => navigate({ name: "home" })}
+          onLoggedOut={() => void refresh()}
         />
       )}
 
@@ -230,6 +267,8 @@ export default function App() {
       {view.kind === "ready" && route.name === "history" && (
         <HistoryScreen
           onOpenScan={(scanId) => navigate({ name: "report", scanId })}
+          onRescan={startRescan}
+          onCompare={openCompare}
           onNewScan={() => navigate({ name: "home" })}
           onLoggedOut={() => void refresh()}
         />

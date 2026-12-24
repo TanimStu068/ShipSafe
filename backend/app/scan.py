@@ -15,7 +15,7 @@ from collections.abc import Callable
 
 from .fetch import SourceTree
 from .manifests import parse_manifests
-from .models import ScanResult, ScannerName, ScannerState
+from .models import ScanCoverage, ScanResult, ScannerCoverage, ScannerName, ScannerState
 from .registries import NpmRegistry, OsvClient, PyPiRegistry, TimedCache
 from .scanners import (
     RiskyCodeUnavailable,
@@ -53,6 +53,9 @@ def run_scanners(
     """
     result = ScanResult(source=tree.source, skipped_files=tree.skipped_files)
     result.notes.extend(tree.notes)
+    coverage = result.coverage
+    coverage.tree_paths = {item.path for item in tree.files}
+    coverage.skipped_paths = set(tree.skipped_paths)
 
     files = [(item.path, item.text) for item in tree.files]
     manifest = parse_manifests(files)
@@ -69,24 +72,26 @@ def run_scanners(
             logger.error("progress callback failed")
 
     for scanner in PLANNED_SCANNERS:
+        scanner_coverage = ScannerCoverage()
+        coverage.scanners[scanner.value] = scanner_coverage
         announce(scanner, "running")
         try:
             if scanner is ScannerName.SECRETS:
-                result.findings.extend(scan_secrets(files))
+                result.findings.extend(scan_secrets(files, scanner_coverage))
             elif scanner is ScannerName.PACKAGES:
-                outcome = scan_packages(manifest, npm, pypi)
+                outcome = scan_packages(manifest, npm, pypi, coverage=scanner_coverage)
                 result.findings.extend(outcome.findings)
                 _add_notes(result, outcome.notes)
                 if outcome.failed:
                     raise _ScannerFailed
             elif scanner is ScannerName.VULNERABILITIES:
-                outcome = scan_vulnerabilities(manifest, osv)
+                outcome = scan_vulnerabilities(manifest, osv, coverage=scanner_coverage)
                 result.findings.extend(outcome.findings)
                 _add_notes(result, outcome.notes)
                 if outcome.failed:
                     raise _ScannerFailed
             else:
-                outcome = scan_risky_code(files)
+                outcome = scan_risky_code(files, scanner_coverage)
                 result.findings.extend(outcome.findings)
                 _add_notes(result, outcome.notes)
                 if outcome.incomplete:
@@ -117,6 +122,13 @@ def run_scanners(
             result.scanner_states[scanner.value] = ScannerState.FAILED
             _add_notes(result, [f"The {scanner.value} scanner failed."])
             announce(scanner, ScannerState.FAILED.value)
+
+        if result.scanner_states[scanner.value] is not ScannerState.OK:
+            # A scanner that did not finish cannot confirm that a finding is
+            # gone, so nothing it might have looked at counts as checked. The
+            # comparison reads this and will not call such a finding fixed.
+            scanner_coverage.checked_files.clear()
+            scanner_coverage.checked_subjects.clear()
 
     result.findings = result.sorted_findings()
     logger.info(

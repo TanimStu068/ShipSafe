@@ -35,7 +35,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..masking import mask_snippet
-from ..models import Finding, ScannerName, Severity, make_fingerprint
+from ..models import Finding, ScannerName, ScannerCoverage, Severity, make_fingerprint
 from .secrets import secret_values_in_line
 
 logger = logging.getLogger("shipsafe.risky_code")
@@ -80,6 +80,11 @@ class RiskyCodeOutcome:
     notes: list[str] = field(default_factory=list)
     scanned_files: int = 0
     unparsed_files: int = 0
+    # Files the rules read completely, and files they did not. The comparison
+    # uses these, so a finding that vanished because a file was not parsed is
+    # never reported as fixed.
+    checked_files: set[str] = field(default_factory=set)
+    unchecked_files: set[str] = field(default_factory=set)
     # True when at least one file could not be parsed completely, so part of
     # the code was not checked. The findings are still returned; the caller
     # must not report the scan as complete.
@@ -107,14 +112,26 @@ def rules_are_present() -> bool:
     return all((RULES_DIR / name).is_file() for name in RULES_FILES)
 
 
-def scan_risky_code(files: list[tuple[str, str]]) -> RiskyCodeOutcome:
-    """Run ShipSafe's rules over ``(path, text)`` pairs and return findings."""
+def scan_risky_code(
+    files: list[tuple[str, str]], coverage: ScannerCoverage | None = None
+) -> RiskyCodeOutcome:
+    """Run ShipSafe's rules over ``(path, text)`` pairs and return findings.
+
+    When ``coverage`` is given it records which files the rules read completely
+    and which they did not, so a comparison can tell a real fix from a finding
+    that vanished because the file was not parsed.
+    """
     targets = [
         (path, text)
         for path, text in files
         if Path(path).suffix.lower() in SCANNED_SUFFIXES and "\x00" not in text
     ]
     if not targets:
+        if coverage is not None:
+            # No file in this scan is in scope for the risky-code rules, so
+            # nothing here is "unchecked"; it was never in scope.
+            coverage.checked_files.clear()
+            coverage.unchecked_files.clear()
         return RiskyCodeOutcome()
     if len(targets) > MAX_SCANNED_FILES:
         raise RiskyCodeUnavailable("too many files for the risky-code scanner")
@@ -140,7 +157,11 @@ def scan_risky_code(files: list[tuple[str, str]]) -> RiskyCodeOutcome:
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
 
-    return _build_outcome(targets, document, written)
+    outcome = _build_outcome(targets, document, written)
+    if coverage is not None:
+        coverage.checked_files.update(outcome.checked_files)
+        coverage.unchecked_files.update(outcome.unchecked_files)
+    return outcome
 
 
 def _is_inside(root: Path, candidate: Path) -> bool:
@@ -235,15 +256,17 @@ def _build_outcome(
     scanned = reported.get("scanned") if isinstance(reported, dict) else None
     scanned_set = {item for item in scanned or [] if isinstance(item, str)}
     for absolute in written:
-        if absolute in scanned_set:
-            continue
         relative = _relative_path(absolute)
         if relative is None:
             continue
-        outcome.unparsed_files += 1
-        note = f"{relative} was not checked by the risky-code scanner."
-        if note not in outcome.notes:
-            outcome.notes.append(note)
+        if absolute in scanned_set:
+            outcome.checked_files.add(relative)
+        else:
+            outcome.unparsed_files += 1
+            outcome.unchecked_files.add(relative)
+            note = f"{relative} was not checked by the risky-code scanner."
+            if note not in outcome.notes:
+                outcome.notes.append(note)
 
     for entry in document.get("errors") or []:
         if not isinstance(entry, dict):
@@ -258,6 +281,10 @@ def _build_outcome(
             logger.error("semgrep reported a warning outside the scan directory")
             continue
         outcome.unparsed_files += 1
+        # Semgrep reported a problem with this file, so it was not read
+        # completely and a finding that vanished from it is not confirmed.
+        outcome.unchecked_files.add(relative)
+        outcome.checked_files.discard(relative)
         note = f"{relative} could not be parsed completely, so part of it was not checked."
         if note not in outcome.notes:
             outcome.notes.append(note)

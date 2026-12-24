@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..masking import mask_snippet
-from ..models import Finding, ScannerName, Severity, make_fingerprint
+from ..models import Finding, ScannerName, ScannerCoverage, Severity, make_fingerprint
 
 MAX_LINE_LENGTH = 4000
 MIN_RANDOM_SECRET_LENGTH = 20
@@ -133,21 +133,37 @@ def secret_values_in_line(line: str, path: str = "") -> list[str]:
     return [candidate.secret for candidate in _scan_line(line, _is_env_file(path))]
 
 
-def scan_secrets(files: list[tuple[str, str]]) -> list[Finding]:
-    """Return masked findings for every secret found in ``(path, text)`` pairs."""
+def scan_secrets(
+    files: list[tuple[str, str]], coverage: ScannerCoverage | None = None
+) -> list[Finding]:
+    """Return masked findings for every secret found in ``(path, text)`` pairs.
+
+    When ``coverage`` is given it records which files were read completely. A
+    file is only "checked" when every line of it was examined, so a comparison
+    can tell a real fix from a finding that vanished because part of the file
+    was not looked at.
+    """
     findings: list[Finding] = []
     for path, text in files:
-        findings.extend(_scan_file(path, text))
+        findings.extend(_scan_file(path, text, coverage))
     return findings
 
 
-def _scan_file(path: str, text: str) -> list[Finding]:
+def _scan_file(
+    path: str, text: str, coverage: ScannerCoverage | None = None
+) -> list[Finding]:
     if not _looks_like_text_target(path, text):
+        if coverage is not None:
+            coverage.unchecked_files.add(path)
         return []
     is_env_file = _is_env_file(path)
     findings: list[Finding] = []
+    complete = True
     for line_number, line in enumerate(text.splitlines(), start=1):
         if len(line) > MAX_LINE_LENGTH:
+            # The line is too long to examine, so this file was not read
+            # completely and a finding here cannot be confirmed as fixed.
+            complete = False
             continue
         for candidate in _scan_line(line, is_env_file):
             findings.append(
@@ -166,6 +182,11 @@ def _scan_file(path: str, text: str) -> list[Finding]:
                     ),
                 )
             )
+    if coverage is not None:
+        if complete:
+            coverage.checked_files.add(path)
+        else:
+            coverage.unchecked_files.add(path)
     return findings
 
 

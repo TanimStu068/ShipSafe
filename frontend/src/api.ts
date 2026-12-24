@@ -85,6 +85,48 @@ export type Languages = {
   model: string;
 };
 
+export type CompareReason =
+  | "scanner_failed"
+  | "file_skipped"
+  | "file_not_checked"
+  | "lookup_not_done"
+  | "manifest_not_read"
+  | "no_coverage";
+
+/**
+ * One finding inside a comparison. Deliberately has no snippet: the Compare
+ * screen only names a finding, so nothing from the scanned code is rendered.
+ */
+export type ComparedFinding = {
+  fingerprint: string;
+  scanner: ScannerName;
+  rule: string;
+  severity: Severity;
+  file: string;
+  line: number;
+  subject?: string;
+  reason?: CompareReason;
+  reason_text?: string;
+};
+
+export type Comparison = {
+  old_scan_id: string;
+  new_scan_id: string;
+  old_verdict: string;
+  new_verdict: string;
+  fixed: ComparedFinding[];
+  remaining: ComparedFinding[];
+  new: ComparedFinding[];
+  not_confirmed_fixed: ComparedFinding[];
+  counts: {
+    fixed: number;
+    remaining: number;
+    new: number;
+    not_confirmed_fixed: number;
+  };
+  notes: string[];
+};
+
 export type ScanJob = {
   job_id: string;
   status: "running" | "done" | "failed";
@@ -189,6 +231,20 @@ export function getScanProgress(jobId: string): Promise<ScanJob> {
 
 export function getScan(scanId: string): Promise<ScanReport> {
   return request<ScanReport>(`/api/scans/${encodeURIComponent(scanId)}`);
+}
+
+/** Repeat a stored public-GitHub scan as a job the Progress screen can follow. */
+export function startRescan(scanId: string): Promise<ScanJob> {
+  return request<ScanJob>(`/api/scans/${encodeURIComponent(scanId)}/rescan/progress`, {
+    method: "POST",
+  });
+}
+
+/** Compare the newer scan (first argument of the URL) with an older one. */
+export function compareScans(scanId: string, oldId: string): Promise<Comparison> {
+  return request<Comparison>(
+    `/api/scans/${encodeURIComponent(scanId)}/compare/${encodeURIComponent(oldId)}`,
+  );
 }
 
 export function getHistory(): Promise<History> {

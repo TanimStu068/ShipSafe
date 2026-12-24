@@ -640,3 +640,152 @@ nothing in the verdict.
   and nothing is cached, so a model call is made on every language switch.
 - The answer is plain prose. It is not a patch, and ShipSafe does not apply it.
 - Compare and the GitHub Action are not built. This is blueprint prompt 6 only.
+
+---
+
+## Task 7 - Rescan and the Compare screen (blueprint sections 2 and 4)
+
+**Model:** Claude Opus 4.8
+
+**What was asked**
+Add rescan and the Compare screen showing fixed, remaining and new findings.
+Fingerprints must survive lines moving. A finding that disappears because a
+file was skipped or a scanner failed must not count as fixed. Run the tests,
+try the feature, fix failures, add to this report, commit and push to
+`origin main`.
+
+**What was built**
+- `backend/app/compare.py` - the comparison. Four buckets: `fixed`,
+  `remaining`, `new` and `not_confirmed_fixed`, with counts, a plain-language
+  reason per unconfirmed finding and notes about what was not checked.
+  Findings are matched by fingerprint as a multiset, one new finding to one old
+  finding, so two identical lines are two findings.
+- `backend/app/models.py` - `Finding.subject`, `ScannerCoverage`,
+  `ScanCoverage`, `ScanResult.coverage` and `subject_key()`.
+- `backend/app/scan.py` - every scan records what it looked at: tree paths,
+  paths the intake refused, and per scanner the checked files, unchecked files,
+  known subjects and checked subjects. A scanner that did not finish has its
+  checked files and checked subjects cleared, so it can never confirm a fix.
+- `backend/app/scanners/{secrets,packages,vulnerabilities,risky_code}.py` and
+  `backend/app/fetch.py`, `backend/app/manifests.py` - record coverage while
+  scanning, including binary, over-long, unreadable, unsafe, encrypted,
+  symlinked and oversized inputs and manifests that could not be read.
+- `backend/app/db.py` - `scans.coverage` and `findings.subject` columns,
+  `_add_missing_columns()` and an initialisation-time migration so an older
+  SQLite file is upgraded in place.
+- `backend/app/main.py` - authenticated `POST /api/scans/{id}/rescan`,
+  `POST /api/scans/{id}/rescan/progress` and
+  `GET /api/scans/{new_id}/compare/{old_id}`. `_tree_for_rescan()` rebuilds the
+  stored `github:` URL, ignores any URL in the request, answers 404 for an
+  unknown scan and 409 for a ZIP scan. A failed background rescan is recorded
+  through the progress job store.
+- `frontend/src/pages/CompareScreen.tsx` and the `/compare/:scanId/:oldId`
+  route; Rescan and Compare actions on the Report and History screens;
+  `startRescan()` and `compareScans()` in `frontend/src/api.ts`;
+  `ProgressScreen` gained a `rescanOf` mode that follows the four scanners.
+- `backend/tests/test_compare.py` (34 tests) and
+  `backend/tests/test_db_migration.py` (3 tests).
+- `frontend/tests/compare.spec.ts` (8 tests, run at 360 px and 1280 px).
+- README section "Comparison" and the updated status and API list.
+
+**What worked**
+- `cd backend && ../.venv/bin/python -m pytest -q` -> 486 passed, 1 warning
+  (the same Starlette `anyio` deprecation), exit 0. That is 37 more than the
+  449 of Task 6.
+- `cd frontend && npx tsc --noEmit` -> exit 0. `npm run build` -> exit 0,
+  27 modules transformed.
+- Browser suite against the backend on port 8099: 76 passed, 38 at 360 px and
+  38 at 1280 px, exit 0. That is 16 more than the 60 of Task 6.
+- Live check on port 8099 with real ZIPs:
+  - The same risky line removed -> `fixed: 1`, `not_confirmed_fixed: 0`.
+  - The same risky line moved from line 5 to line 8 in the same file ->
+    `remaining: 1`, `fixed: 0`, `new: 0`.
+  - The same risky line in a renamed file -> one `fixed` and one `new`, which
+    is correct: the fingerprint includes the file name.
+  - A JavaScript file that no longer parses -> `not_confirmed_fixed: 1` with
+    reason `scanner_failed`, verdict `Scan incomplete`, `fixed: 0`.
+  - A secret added in the newer scan -> `new: 1`. The planted AWS key appeared
+    in no compare response, in neither the server log nor the SQLite file, and
+    `masked_snippet` was absent from every compare response.
+  - Guard rails: unknown rescan 404, ZIP rescan 409 even with a `url` parameter
+    in the request, self-comparison 400, no session 401.
+- Live rescan of a real public repository: `POST /api/scans` on
+  `https://github.com/octocat/Hello-World`, then
+  `POST /api/scans/{id}/rescan/progress` returned 202 and the job reached
+  `done` with a new scan id. The new scan's source was
+  `github:octocat/Hello-World`, and comparing it with the first scan returned
+  all four buckets empty.
+
+**Errors**
+1. `tests/test_compare.py` failed to collect with
+   `SyntaxError: unterminated f-string literal` at line 535. An earlier edit had
+   left the f-string version of the `archive.writestr(...)` line in the file
+   next to the concatenated-string version.
+2. `test_an_upgraded_database_still_writes_coverage_and_subject` failed with
+   `KeyError: 'scanners'`. The test created a scan without coverage, so the
+   stored coverage was `{}` and the new column was never exercised.
+3. Two browser tests failed (one at 360 px, one at 1280 px):
+   `getByRole("heading", { name: "Fixed" })` matched both the `Fixed` bucket
+   and the `Not confirmed fixed` bucket, a strict-mode violation.
+4. A first attempt to start the backend for the browser suite on port 8080
+   failed with `address already in use`; an unrelated process already held the
+   port and its build had no compare route.
+
+**Fixes**
+1. Deleted the leftover f-string line, leaving the concatenated-string version.
+2. Passed a real `ScanCoverage` with a `packages` entry into `create_scan()` and
+   asserted on its serialised `checked_files`.
+3. Used `{ name: "Fixed", exact: true }` and added an assertion that the
+   unconfirmed bucket shows its own empty text, so the fixed count and the
+   unconfirmed list cannot disagree unnoticed.
+4. Started the backend on port 8099 with `APP_PORT=8099` and ran the browser
+   suite against `SHIPSAFE_BASE_URL=http://127.0.0.1:8099`.
+
+**Retries**
+- `pytest` was run 7 times: `test_compare.py` alone twice (collection error,
+  then 34 passed), the full suite after the coverage and endpoint work (483
+  passed), the migration file with `test_compare.py` twice (1 failed, then 37
+  passed), and the full suite twice more (486 passed both times).
+- The browser suite was run twice against port 8099: 74 passed with 2
+  failures, then 76 passed.
+- Live checks were run against one server on port 8099, which was stopped
+  afterwards. No server was left running.
+
+**Tests**
+- `tests/test_compare.py`: the four buckets; worst-first ordering; counts;
+  a line move staying `remaining` end to end through the API; two identical
+  lines being two findings; a failed scanner, a skipped file, a file that was
+  not parsed, a manifest that could not be read, a lookup that did not happen
+  and a scan with no coverage never confirming a fix; a deleted file and a
+  dependency removed from a read manifest being a real fix; an unconfirmed
+  finding carrying a reason in plain words and never appearing in `fixed`;
+  authentication, 404s, self-comparison, no secret or snippet in the output,
+  and the rescan restrictions including a URL in the request being ignored.
+- `tests/test_db_migration.py`: an old database is upgraded without losing
+  scans, findings, notes or masked snippets; an upgraded database writes and
+  reads coverage and subject; upgrading twice is harmless.
+- Browser: a real fix shown as fixed; no snippet and no secret on the Compare
+  screen; an unconfirmed disappearance shown as not confirmed fixed with its
+  reason; a failed comparison with a retry; Back to report; a ZIP report saying
+  it cannot be rescanned with no Rescan button; a stored GitHub rescan following
+  the four scanners; a rescan that cannot start showing the server's message.
+
+**Not done, or worth knowing**
+- An uploaded ZIP cannot be rescanned, by design: its files are deleted when
+  the scan ends. The API answers 409 and the screens say so. Comparing two ZIP
+  scans works; repeating one does not.
+- A finding that moves to a different file is one `fixed` plus one `new`,
+  because the fingerprint includes the file name. Surviving a line move inside
+  the same file is what the fingerprint guarantees.
+- A rescan of a repository whose default branch moved will report every changed
+  finding as fixed or new, and any file it could not read as not confirmed
+  fixed. The comparison is only as complete as the newer scan.
+- The live GitHub rescan was exercised against one small public repository
+  (`octocat/Hello-World`). No large repository, private repository, rate limit
+  or GitHub outage was exercised; a fetch failure surfaces as the intake's own
+  400 message.
+- Comparison history is not browsed as a list: the Compare screen compares one
+  pair chosen from History or from a Report. There is no screen that shows a
+  timeline of comparisons.
+- The GitHub Action is still not built.
+

@@ -18,7 +18,14 @@ from datetime import datetime, timedelta, timezone
 
 from ..manifests import Dependency, ManifestResult
 from ..masking import REDACTED
-from ..models import Finding, ScannerName, Severity, make_fingerprint
+from ..models import (
+    Finding,
+    ScannerCoverage,
+    ScannerName,
+    Severity,
+    make_fingerprint,
+    subject_key,
+)
 from ..registries import NpmRegistry, PackageRecord, PyPiRegistry, RegistryUnavailable
 
 VERY_NEW_DAYS = 30
@@ -55,6 +62,10 @@ class PackageScanOutcome:
     notes: list[str] = field(default_factory=list)
     checked: int = 0
     not_checked: int = 0
+    # What was looked up, so a comparison can tell "the dependency was removed"
+    # from "the dependency was not looked up this time".
+    known_subjects: set[str] = field(default_factory=set)
+    checked_subjects: set[str] = field(default_factory=set)
 
 
 def sanitise_snippet(text: str) -> str:
@@ -67,9 +78,20 @@ def scan_packages(
     npm: NpmRegistry,
     pypi: PyPiRegistry,
     now: datetime | None = None,
+    coverage: ScannerCoverage | None = None,
 ) -> PackageScanOutcome:
     outcome = PackageScanOutcome(notes=list(manifest.notes))
     now = now or datetime.now(timezone.utc)
+    # Every dependency in a manifest ShipSafe read is a subject. A manifest
+    # ShipSafe could not read has no known subjects at all, which is what makes
+    # a vanished finding unconfirmed rather than fixed.
+    outcome.known_subjects.update(
+        subject_key(dependency.file, dependency.name)
+        for dependency in manifest.dependencies
+    )
+    if coverage is not None:
+        coverage.unchecked_files.update(manifest.failed_files)
+        coverage.known_subjects.update(outcome.known_subjects)
 
     for dependency in manifest.dependencies:
         if not dependency.resolvable:
@@ -99,7 +121,11 @@ def scan_packages(
             continue
 
         outcome.checked += 1
+        outcome.checked_subjects.add(subject_key(dependency.file, dependency.name))
         outcome.findings.extend(_findings_for(dependency, record, now))
+
+    if coverage is not None:
+        coverage.checked_subjects.update(outcome.checked_subjects)
 
     return outcome
 
@@ -232,4 +258,7 @@ def _finding(
         fingerprint=make_fingerprint(
             ScannerName.PACKAGES, rule, dependency.file, token
         ),
+        # The dependency this is about, so a comparison can tell "removed from
+        # the manifest" from "not looked up this time".
+        subject=dependency.name,
     )

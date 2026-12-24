@@ -16,12 +16,22 @@ import {
 
 type HistoryProps = {
   onOpenScan: (scanId: string) => void;
+  /** Repeat a stored public-GitHub scan. */
+  onRescan: (scanId: string) => void;
+  /** Compare a scan with the one before it. */
+  onCompare: (scanId: string, oldId: string) => void;
   onNewScan: () => void;
   onLoggedOut: () => void;
 };
 
 /** The History screen: past scans and the problems that keep coming back. */
-export function HistoryScreen({ onOpenScan, onNewScan, onLoggedOut }: HistoryProps) {
+export function HistoryScreen({
+  onOpenScan,
+  onRescan,
+  onCompare,
+  onNewScan,
+  onLoggedOut,
+}: HistoryProps) {
   const [history, setHistory] = useState<History | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -116,36 +126,58 @@ export function HistoryScreen({ onOpenScan, onNewScan, onLoggedOut }: HistoryPro
       <Panel className="flex flex-col gap-4">
         <Heading level={2}>Past scans</Heading>
         <ul className="flex flex-col gap-3">
-          {history.scans.map((entry) => (
-            <li key={entry.id}>
-              <button
-                type="button"
-                onClick={() => onOpenScan(entry.id)}
-                className="flex w-full flex-col gap-2 rounded-lg border border-[#22304D] p-4 text-left hover:border-[#4F9CF9]"
-              >
-                <span className="flex flex-wrap items-center gap-2">
-                  <VerdictBadge verdict={entry.verdict} />
-                  <span className="text-sm text-[#9FB0CC]">
-                    {formatWhen(entry.created_at)}
+          {history.scans.map((entry, index) => {
+            // The list is newest first, so the scan before this one is next.
+            const older = history.scans[index + 1];
+            const isGithub = entry.source.startsWith("github:");
+            return (
+              <li key={entry.id} className="flex flex-col gap-2">
+                <button
+                  type="button"
+                  onClick={() => onOpenScan(entry.id)}
+                  className="flex w-full flex-col gap-2 rounded-lg border border-[#22304D] p-4 text-left hover:border-[#4F9CF9]"
+                >
+                  <span className="flex flex-wrap items-center gap-2">
+                    <VerdictBadge verdict={entry.verdict} />
+                    <span className="text-sm text-[#9FB0CC]">
+                      {formatWhen(entry.created_at)}
+                    </span>
                   </span>
-                </span>
-                <span className="text-sm text-[#9FB0CC]">
-                  {entry.source === "zip" ? "Uploaded ZIP" : entry.source}
-                </span>
-                <span className="flex flex-wrap gap-3 text-sm">
-                  <span>{entry.finding_count} findings</span>
-                  {SEVERITY_ORDER.map((severity) =>
-                    entry.counts[severity] > 0 ? (
-                      <span key={severity}>
-                        {entry.counts[severity]} {SEVERITY_LABEL[severity].toLowerCase()}
-                      </span>
-                    ) : null,
+                  <span className="break-all text-sm text-[#9FB0CC]">
+                    {entry.source === "zip" ? "Uploaded ZIP" : entry.source}
+                  </span>
+                  <span className="flex flex-wrap gap-3 text-sm">
+                    <span>{entry.finding_count} findings</span>
+                    {SEVERITY_ORDER.map((severity) =>
+                      entry.counts[severity] > 0 ? (
+                        <span key={severity}>
+                          {entry.counts[severity]} {SEVERITY_LABEL[severity].toLowerCase()}
+                        </span>
+                      ) : null,
+                    )}
+                  </span>
+                  <span className="text-sm text-[#4F9CF9]">Open report →</span>
+                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {older && (
+                    <Button variant="quiet" onClick={() => onCompare(entry.id, older.id)}>
+                      Compare with the scan before
+                    </Button>
                   )}
-                </span>
-                <span className="text-sm text-[#4F9CF9]">Open report →</span>
-              </button>
-            </li>
-          ))}
+                  {isGithub ? (
+                    <Button variant="quiet" onClick={() => onRescan(entry.id)}>
+                      Rescan
+                    </Button>
+                  ) : (
+                    <span className="text-sm text-[#9FB0CC]">
+                      Uploaded code is deleted after its scan, so upload the ZIP again to
+                      compare.
+                    </span>
+                  )}
+                </div>
+              </li>
+            );
+          })}
         </ul>
       </Panel>
 

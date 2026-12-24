@@ -62,6 +62,10 @@ class SourceTree:
     files: list[SourceFile] = field(default_factory=list)
     skipped_files: int = 0
     notes: list[str] = field(default_factory=list)
+    # The names of the entries that were refused. A comparison needs the names,
+    # not just the count: a finding in a file that was skipped must not be
+    # reported as fixed.
+    skipped_paths: set[str] = field(default_factory=set)
 
 
 def parse_github_url(url: str) -> str:
@@ -203,14 +207,17 @@ def load_from_zip(data: bytes) -> SourceTree:
             relative = _safe_zip_name(info.filename)
             if relative is None:
                 tree.skipped_files += 1
+                tree.skipped_paths.add(info.filename)
                 _add_note(tree, "Skipped an entry with an unsafe path.")
                 continue
             if _is_symlink_entry(info):
                 tree.skipped_files += 1
+                tree.skipped_paths.add(relative)
                 _add_note(tree, "Skipped a symbolic link.")
                 continue
             if info.flag_bits & 0x1:
                 tree.skipped_files += 1
+                tree.skipped_paths.add(relative)
                 _add_note(tree, "Skipped an encrypted entry.")
                 continue
             if _in_ignored_dir(relative):
@@ -220,10 +227,12 @@ def load_from_zip(data: bytes) -> SourceTree:
                     raw = handle.read(MAX_FILE_BYTES + 1)
             except (zipfile.BadZipFile, RuntimeError, OSError):
                 tree.skipped_files += 1
+                tree.skipped_paths.add(relative)
                 _add_note(tree, "Skipped an entry that could not be read.")
                 continue
             if len(raw) > MAX_FILE_BYTES:
                 tree.skipped_files += 1
+                tree.skipped_paths.add(relative)
                 _add_note(tree, "Skipped a file that is too large.")
                 continue
             total_bytes += len(raw)
@@ -232,6 +241,7 @@ def load_from_zip(data: bytes) -> SourceTree:
             text = _decode(raw)
             if text is None:
                 tree.skipped_files += 1
+                tree.skipped_paths.add(relative)
                 continue
             tree.files.append(SourceFile(path=relative, text=text))
         return tree
@@ -275,9 +285,11 @@ def _read_directory(root: Path, source: str) -> SourceTree:
             size = path.stat().st_size
         except OSError:
             tree.skipped_files += 1
+            tree.skipped_paths.add(relative)
             continue
         if size > MAX_FILE_BYTES:
             tree.skipped_files += 1
+            tree.skipped_paths.add(relative)
             _add_note(tree, "Skipped a file that is too large.")
             continue
         total_bytes += size
@@ -287,10 +299,12 @@ def _read_directory(root: Path, source: str) -> SourceTree:
             raw = path.read_bytes()
         except OSError:
             tree.skipped_files += 1
+            tree.skipped_paths.add(relative)
             continue
         text = _decode(raw)
         if text is None:
             tree.skipped_files += 1
+            tree.skipped_paths.add(relative)
             continue
         tree.files.append(SourceFile(path=relative, text=text))
     return tree
@@ -313,6 +327,10 @@ def _walk(root: Path, tree: SourceTree) -> Iterator[Path]:
             if entry.is_symlink():
                 # A link can point outside the clone, so it is never opened.
                 tree.skipped_files += 1
+                try:
+                    tree.skipped_paths.add(entry.relative_to(root).as_posix())
+                except ValueError:  # pragma: no cover - entry is under root
+                    pass
                 _add_note(tree, "Skipped a symbolic link.")
                 continue
             if entry.is_dir():

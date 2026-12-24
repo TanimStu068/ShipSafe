@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 NPM = "npm"
 PYPI = "pypi"
@@ -79,6 +79,10 @@ class ManifestResult:
     dependencies: list[Dependency]
     notes: list[str]
     parse_failed: bool = False
+    # Manifest files whose dependencies could not be read completely. A finding
+    # in one of these that disappears is not confirmed fixed, because the new
+    # scan never saw the whole file.
+    failed_files: set[str] = field(default_factory=set)
 
 
 def normalise_pypi_name(name: str) -> str:
@@ -93,10 +97,12 @@ def parse_package_json(path: str, text: str) -> ManifestResult:
     except (json.JSONDecodeError, RecursionError):
         result.notes.append("package.json is not valid JSON, so its dependencies were not checked.")
         result.parse_failed = True
+        result.failed_files.add(path)
         return result
     if not isinstance(document, dict):
         result.notes.append("package.json is not a JSON object, so its dependencies were not checked.")
         result.parse_failed = True
+        result.failed_files.add(path)
         return result
 
     line_numbers = _package_json_line_numbers(text)
@@ -108,6 +114,7 @@ def parse_package_json(path: str, text: str) -> ManifestResult:
             if len(result.dependencies) >= MAX_DEPENDENCIES:
                 result.notes.append("Too many dependencies to check; the rest were skipped.")
                 result.parse_failed = True
+                result.failed_files.add(path)
                 return result
             if not isinstance(name, str) or not isinstance(spec, str):
                 continue
@@ -209,6 +216,7 @@ def parse_requirements(path: str, text: str) -> ManifestResult:
         if len(result.dependencies) >= MAX_DEPENDENCIES:
             result.notes.append("Too many dependencies to check; the rest were skipped.")
             result.parse_failed = True
+            result.failed_files.add(path)
             break
         line = _strip_comment(raw).strip()
         if not line:
@@ -249,6 +257,9 @@ def parse_requirements(path: str, text: str) -> ManifestResult:
             "requirements.txt includes or constrains another file, which was not read."
         )
         result.parse_failed = True
+        # Part of this manifest lives in a file ShipSafe does not read, so a
+        # finding that disappears from it is not confirmed fixed.
+        result.failed_files.add(path)
     return result
 
 
@@ -329,4 +340,5 @@ def parse_manifests(files: list[tuple[str, str]]) -> ManifestResult:
             if note not in combined.notes:
                 combined.notes.append(note)
         combined.parse_failed = combined.parse_failed or parsed.parse_failed
+        combined.failed_files.update(parsed.failed_files)
     return combined

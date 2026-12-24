@@ -1,4 +1,5 @@
-import type { Finding, ScanReport } from "../api";
+import { useState } from "react";
+import { getHistory, type Finding, type HistoryEntry, type ScanReport } from "../api";
 import {
   Button,
   CodeText,
@@ -22,6 +23,10 @@ import { useScanReport } from "./ProgressScreen";
 type ReportProps = {
   scanId: string;
   onOpenFinding: (findingId: string) => void;
+  /** Repeat this scan. Only offered for a public GitHub source. */
+  onRescan: (scanId: string) => void;
+  /** Compare this scan with an earlier one. */
+  onCompare: (scanId: string, oldId: string) => void;
   onNewScan: () => void;
   onOpenHistory: () => void;
 };
@@ -30,6 +35,8 @@ type ReportProps = {
 export function ReportScreen({
   scanId,
   onOpenFinding,
+  onRescan,
+  onCompare,
   onNewScan,
   onOpenHistory,
 }: ReportProps) {
@@ -66,13 +73,93 @@ export function ReportScreen({
 
       <NotesPanel report={report} />
 
+      <ActionsPanel
+        report={report}
+        onRescan={onRescan}
+        onCompare={onCompare}
+        onNewScan={onNewScan}
+        onOpenHistory={onOpenHistory}
+      />
+    </div>
+  );
+}
+
+/**
+ * Rescan and Compare, next to the existing actions.
+ *
+ * An uploaded ZIP cannot be rescanned: its files are deleted when the scan
+ * ends, so the screen says so instead of offering a button that would fail.
+ */
+function ActionsPanel({
+  report,
+  onRescan,
+  onCompare,
+  onNewScan,
+  onOpenHistory,
+}: {
+  report: ScanReport;
+  onRescan: (scanId: string) => void;
+  onCompare: (scanId: string, oldId: string) => void;
+  onNewScan: () => void;
+  onOpenHistory: () => void;
+}) {
+  const [others, setOthers] = useState<HistoryEntry[] | null>(null);
+  const [pickError, setPickError] = useState<string | null>(null);
+  const isGithub = report.source.startsWith("github:");
+
+  async function openPicker() {
+    setPickError(null);
+    try {
+      const history = await getHistory();
+      setOthers(history.scans.filter((entry) => entry.id !== report.id));
+    } catch {
+      setPickError("The list of earlier scans could not be loaded.");
+    }
+  }
+
+  return (
+    <Panel className="flex flex-col gap-4">
+      <Heading level={2}>Scan again</Heading>
       <div className="flex flex-wrap gap-3">
+        {isGithub ? (
+          <Button onClick={() => onRescan(report.id)}>Rescan</Button>
+        ) : (
+          <p className="text-[#9FB0CC]">
+            Uploaded code is deleted after its scan, so upload the ZIP again to compare.
+          </p>
+        )}
+        <Button variant="quiet" onClick={() => void openPicker()}>
+          Compare with an earlier scan
+        </Button>
         <Button onClick={onNewScan}>New scan</Button>
         <Button variant="quiet" onClick={onOpenHistory}>
           Past scans
         </Button>
       </div>
-    </div>
+
+      {pickError && (
+        <p role="alert" className="text-[#F0616D]">
+          {pickError}
+        </p>
+      )}
+
+      {others !== null && others.length === 0 && (
+        <p className="text-[#9FB0CC]">There is no other scan to compare with yet.</p>
+      )}
+
+      {others !== null && others.length > 0 && (
+        <ul aria-label="Earlier scans" className="flex flex-col gap-2">
+          {others.map((entry) => (
+            <li key={entry.id}>
+              <Button variant="quiet" onClick={() => onCompare(report.id, entry.id)}>
+                Compare with {entry.source === "zip" ? "an uploaded ZIP" : entry.source} ·{" "}
+                {entry.finding_count} findings
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Panel>
   );
 }
 

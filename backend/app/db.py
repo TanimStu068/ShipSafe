@@ -19,7 +19,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .models import Finding, ScannerName, ScannerState, Severity, Verdict
+from .models import Finding, ScanCoverage, ScannerName, ScannerState, Severity, Verdict
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS scans (
@@ -30,7 +30,8 @@ CREATE TABLE IF NOT EXISTS scans (
     created_at TEXT NOT NULL,
     scanner_states TEXT NOT NULL DEFAULT '{}',
     skipped_files INTEGER NOT NULL DEFAULT 0,
-    notes TEXT NOT NULL DEFAULT '[]'
+    notes TEXT NOT NULL DEFAULT '[]',
+    coverage TEXT NOT NULL DEFAULT '{}'
 );
 CREATE TABLE IF NOT EXISTS findings (
     id TEXT PRIMARY KEY,
@@ -42,7 +43,8 @@ CREATE TABLE IF NOT EXISTS findings (
     line INTEGER NOT NULL,
     masked_snippet TEXT NOT NULL,
     fingerprint TEXT NOT NULL,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    subject TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS findings_scan_id ON findings(scan_id);
 CREATE INDEX IF NOT EXISTS scans_created_at ON scans(created_at DESC);
@@ -51,6 +53,14 @@ CREATE INDEX IF NOT EXISTS scans_created_at ON scans(created_at DESC);
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+# Columns added after the first release. A database created by an earlier
+# version is upgraded in place, so an old file keeps working.
+ADDED_COLUMNS = (
+    ("scans", "coverage", "TEXT NOT NULL DEFAULT '{}'"),
+    ("findings", "subject", "TEXT NOT NULL DEFAULT ''"),
+)
 
 
 class ScanStore:
@@ -66,7 +76,20 @@ class ScanStore:
             self._connection.execute("PRAGMA foreign_keys = ON")
             self._connection.execute("PRAGMA journal_mode = WAL")
             self._connection.executescript(SCHEMA)
+            self._add_missing_columns()
             self._connection.commit()
+
+    def _add_missing_columns(self) -> None:
+        """Add a column an older database file does not have yet."""
+        for table, column, definition in ADDED_COLUMNS:
+            existing = {
+                row["name"]
+                for row in self._connection.execute(f"PRAGMA table_info({table})")
+            }
+            if column not in existing:
+                self._connection.execute(
+                    f"ALTER TABLE {table} ADD COLUMN {column} {definition}"
+                )
 
     def close(self) -> None:
         with self._lock:
@@ -81,6 +104,7 @@ class ScanStore:
         scanner_states: dict[str, ScannerState],
         skipped_files: int,
         notes: list[str],
+        coverage: ScanCoverage | None = None,
     ) -> str:
         scan_id = uuid.uuid4().hex
         created_at = _now()
@@ -88,8 +112,8 @@ class ScanStore:
             self._connection.execute(
                 """
                 INSERT INTO scans
-                    (id, source, status, verdict, created_at, scanner_states, skipped_files, notes)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    (id, source, status, verdict, created_at, scanner_states, skipped_files, notes, coverage)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     scan_id,
@@ -100,13 +124,14 @@ class ScanStore:
                     json.dumps({name: state.value for name, state in scanner_states.items()}),
                     skipped_files,
                     json.dumps(notes),
+                    json.dumps(coverage.as_dict() if coverage is not None else {}),
                 ),
             )
             self._connection.executemany(
                 """
                 INSERT INTO findings
-                    (id, scan_id, scanner, rule, severity, file, line, masked_snippet, fingerprint, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (id, scan_id, scanner, rule, severity, file, line, masked_snippet, fingerprint, created_at, subject)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
                     (
@@ -120,6 +145,7 @@ class ScanStore:
                         finding.masked_snippet,
                         finding.fingerprint,
                         created_at,
+                        finding.subject,
                     )
                     for finding in findings
                 ],
@@ -244,6 +270,7 @@ class ScanStore:
             "line": row["line"],
             "masked_snippet": row["masked_snippet"],
             "fingerprint": row["fingerprint"],
+            "subject": row["subject"],
         }
 
 
@@ -271,6 +298,7 @@ def _scan_dict(row: sqlite3.Row, finding_rows: list[sqlite3.Row]) -> dict[str, o
                 "line": item["line"],
                 "masked_snippet": item["masked_snippet"],
                 "fingerprint": item["fingerprint"],
+                "subject": item["subject"],
             }
         )
     return {
@@ -284,6 +312,9 @@ def _scan_dict(row: sqlite3.Row, finding_rows: list[sqlite3.Row]) -> dict[str, o
         "notes": json.loads(row["notes"]),
         "counts": _counts(found),
         "findings": findings,
+        # What this scan actually looked at. The comparison needs it to tell a
+        # real fix from a finding that vanished because nothing read its file.
+        "coverage": json.loads(row["coverage"] or "{}"),
     }
 
 

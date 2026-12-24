@@ -11,7 +11,14 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from ..manifests import Dependency, ManifestResult
-from ..models import Finding, ScannerName, Severity, make_fingerprint
+from ..models import (
+    Finding,
+    ScannerCoverage,
+    ScannerName,
+    Severity,
+    make_fingerprint,
+    subject_key,
+)
 from ..registries import Advisory, OsvClient, RegistryUnavailable
 from .packages import sanitise_snippet
 
@@ -34,15 +41,25 @@ class VulnerabilityScanOutcome:
     notes: list[str] = field(default_factory=list)
     queried: int = 0
     not_queried: int = 0
+    # What was asked about, and what was actually answered. A comparison uses
+    # these to tell "the advisory no longer applies" from "the lookup did not
+    # happen this time".
+    known_subjects: set[str] = field(default_factory=set)
+    checked_subjects: set[str] = field(default_factory=set)
 
 
 def scan_vulnerabilities(
-    manifest: ManifestResult, osv: OsvClient
+    manifest: ManifestResult,
+    osv: OsvClient,
+    coverage: ScannerCoverage | None = None,
 ) -> VulnerabilityScanOutcome:
     outcome = VulnerabilityScanOutcome()
 
     resolvable = [item for item in manifest.dependencies if item.resolvable]
     pinned = [item for item in resolvable if item.pinned_version]
+    outcome.known_subjects.update(
+        subject_key(item.file, item.name) for item in resolvable
+    )
     outcome.not_queried = len(resolvable) - len(pinned)
     if outcome.not_queried:
         outcome.notes.append(
@@ -50,6 +67,7 @@ def scan_vulnerabilities(
             "advisory lookup was possible for them."
         )
     if not pinned:
+        _record(coverage, manifest, outcome)
         return outcome
 
     identifiers_by_dependency: dict[int, list[str]] = {}
@@ -73,8 +91,11 @@ def scan_vulnerabilities(
                 "The OSV advisory service could not be reached, so known "
                 "vulnerabilities were not checked."
             )
+            _record(coverage, manifest, outcome)
             return outcome
         outcome.queried += len(chunk)
+        for item in chunk:
+            outcome.checked_subjects.add(subject_key(item.file, item.name))
         for offset, identifiers in enumerate(results):
             identifiers_by_dependency[start + offset] = identifiers[:MAX_ADVISORIES_PER_PACKAGE]
 
@@ -97,11 +118,26 @@ def scan_vulnerabilities(
                     "The OSV advisory service could not be reached, so known "
                     "vulnerabilities were not checked."
                 )
+                _record(coverage, manifest, outcome)
                 return outcome
             lookups += 1
             outcome.findings.append(_finding(dependency, advisory))
 
+    _record(coverage, manifest, outcome)
     return outcome
+
+
+def _record(
+    coverage: ScannerCoverage | None,
+    manifest: ManifestResult,
+    outcome: VulnerabilityScanOutcome,
+) -> None:
+    """Copy what was and was not looked up into the scan's coverage."""
+    if coverage is None:
+        return
+    coverage.unchecked_files.update(manifest.failed_files)
+    coverage.known_subjects.update(outcome.known_subjects)
+    coverage.checked_subjects.update(outcome.checked_subjects)
 
 
 def _finding(dependency: Dependency, advisory: Advisory) -> Finding:
@@ -128,4 +164,7 @@ def _finding(dependency: Dependency, advisory: Advisory) -> Finding:
             dependency.file,
             f"{dependency.name}|{advisory.identifier}",
         ),
+        # The dependency the advisory is about, so a comparison can tell
+        # "the dependency was removed" from "the lookup did not happen".
+        subject=dependency.name,
     )

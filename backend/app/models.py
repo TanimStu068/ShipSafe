@@ -57,6 +57,11 @@ class Finding:
     line: int
     masked_snippet: str
     fingerprint: str
+    # What the finding is about, when "the file" is not enough to identify it.
+    # For a package or advisory finding this is the dependency name, so a
+    # comparison can tell "the dependency was removed" from "the dependency
+    # was not looked up". Empty for findings that are about a whole file.
+    subject: str = ""
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -67,7 +72,97 @@ class Finding:
             "line": self.line,
             "masked_snippet": self.masked_snippet,
             "fingerprint": self.fingerprint,
+            "subject": self.subject,
         }
+
+
+@dataclass
+class ScannerCoverage:
+    """What one scanner actually examined, so a comparison can be honest.
+
+    A finding that disappears between two scans is only "fixed" when the new
+    scan really looked where the finding was. This records where each scanner
+    looked, so a disappearance caused by a skipped file, an unparsed file or a
+    lookup that did not happen is never reported as a fix.
+    """
+
+    # Files this scanner read completely.
+    checked_files: set[str] = field(default_factory=set)
+    # Files present in the scan that this scanner did not read completely.
+    unchecked_files: set[str] = field(default_factory=set)
+    # "file\x1fname" for every subject the scanner found in a manifest.
+    known_subjects: set[str] = field(default_factory=set)
+    # "file\x1fname" for every subject the scanner actually looked up.
+    checked_subjects: set[str] = field(default_factory=set)
+
+    def as_dict(self) -> dict[str, list[str]]:
+        return {
+            "checked_files": sorted(self.checked_files),
+            "unchecked_files": sorted(self.unchecked_files),
+            "known_subjects": sorted(self.known_subjects),
+            "checked_subjects": sorted(self.checked_subjects),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, object]) -> ScannerCoverage:
+        def values(key: str) -> set[str]:
+            raw = data.get(key)
+            if not isinstance(raw, list):
+                return set()
+            return {item for item in raw if isinstance(item, str)}
+
+        return cls(
+            checked_files=values("checked_files"),
+            unchecked_files=values("unchecked_files"),
+            known_subjects=values("known_subjects"),
+            checked_subjects=values("checked_subjects"),
+        )
+
+
+def subject_key(file: str, subject: str) -> str:
+    """The key used in ``known_subjects`` and ``checked_subjects``."""
+    return f"{file}\x1f{subject}"
+
+
+@dataclass
+class ScanCoverage:
+    """Everything a comparison needs to know about what a scan looked at."""
+
+    # Every path the intake produced.
+    tree_paths: set[str] = field(default_factory=set)
+    # Paths the intake refused, by name, so "skipped" is not read as "deleted".
+    skipped_paths: set[str] = field(default_factory=set)
+    scanners: dict[str, ScannerCoverage] = field(default_factory=dict)
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "tree_paths": sorted(self.tree_paths),
+            "skipped_paths": sorted(self.skipped_paths),
+            "scanners": {
+                name: coverage.as_dict() for name, coverage in sorted(self.scanners.items())
+            },
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, object]) -> ScanCoverage:
+        def names(key: str) -> set[str]:
+            raw = data.get(key)
+            if not isinstance(raw, list):
+                return set()
+            return {item for item in raw if isinstance(item, str)}
+
+        raw_scanners = data.get("scanners")
+        return cls(
+            tree_paths=names("tree_paths"),
+            skipped_paths=names("skipped_paths"),
+            scanners={
+                name: ScannerCoverage.from_dict(value)
+                for name, value in raw_scanners.items()
+                if isinstance(value, dict)
+            }
+            if isinstance(raw_scanners, dict)
+            else {},
+        )
 
 
 @dataclass
@@ -79,6 +174,7 @@ class ScanResult:
     scanner_states: dict[str, ScannerState] = field(default_factory=dict)
     skipped_files: int = 0
     notes: list[str] = field(default_factory=list)
+    coverage: ScanCoverage = field(default_factory=ScanCoverage)
 
     def sorted_findings(self) -> list[Finding]:
         return sorted(

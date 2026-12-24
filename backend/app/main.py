@@ -35,6 +35,7 @@ from .config import (
     load_settings,
 )
 from .db import ScanStore
+from .compare import compare_scans
 from .explanations import LANGUAGES, normalise_language, rule_help
 from .fetch import IntakeError, SourceTree, load_from_github, load_from_zip
 from .models import Finding, ScannerName, Severity
@@ -242,6 +243,66 @@ def create_app() -> FastAPI:
             )
         return record
 
+    @app.post(f"{API_PREFIX}/scans/{{scan_id}}/rescan", status_code=status.HTTP_201_CREATED)
+    def rescan(scan_id: str, request: Request) -> dict[str, object]:
+        """Scan the same public repository again.
+
+        Only a GitHub scan can be repeated: uploaded code is deleted when its
+        scan ends, so a ZIP has to be uploaded again. The URL is rebuilt from
+        the stored source, never from the request.
+        """
+        require_login(request, load_settings(), sessions)
+        tree = _tree_for_rescan(store, scan_id)
+        return _store_scan(store, tree)
+
+    @app.post(
+        f"{API_PREFIX}/scans/{{scan_id}}/rescan/progress",
+        status_code=status.HTTP_202_ACCEPTED,
+    )
+    def rescan_with_progress(scan_id: str, request: Request) -> dict[str, object]:
+        """Repeat a GitHub scan as a job, so the Progress screen can follow it."""
+        require_login(request, load_settings(), sessions)
+        tree = _tree_for_rescan(store, scan_id)
+
+        job = jobs.create()
+
+        def report(name: str, state: str) -> None:
+            jobs.set_scanner(job.job_id, name, state)
+
+        def work() -> None:
+            try:
+                record = _store_scan(store, tree, on_scanner=report)
+            except Exception:
+                logger.error("background rescan %s failed", job.job_id)
+                jobs.fail(job.job_id, "The scan could not be completed.")
+                return
+            jobs.finish(job.job_id, str(record["id"]))
+
+        threading.Thread(target=work, name=f"shipsafe-rescan-{job.job_id[:8]}", daemon=True).start()
+        return job.as_dict()
+
+    @app.get(f"{API_PREFIX}/scans/{{scan_id}}/compare/{{old_id}}")
+    def compare(scan_id: str, old_id: str, request: Request) -> dict[str, object]:
+        """What was fixed, what remains and what is new between two scans.
+
+        A finding that is gone only counts as fixed when the newer scan really
+        looked where it was. Anything else that disappeared is reported as not
+        confirmed fixed, with the reason.
+        """
+        require_login(request, load_settings(), sessions)
+        if scan_id == old_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Choose two different scans to compare.",
+            )
+        new_scan = store.get_scan(scan_id)
+        old_scan = store.get_scan(old_id)
+        if new_scan is None or old_scan is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Scan not found."
+            )
+        return compare_scans(old_scan, new_scan).as_dict()
+
     @app.get(f"{API_PREFIX}/history")
     def history(request: Request) -> dict[str, object]:
         require_login(request, load_settings(), sessions)
@@ -316,7 +377,37 @@ def _finding_from_record(record: dict[str, object]) -> Finding:
         line=int(record["line"]),
         masked_snippet=str(record["masked_snippet"]),
         fingerprint=str(record["fingerprint"]),
+        subject=str(record.get("subject", "")),
     )
+
+
+def _tree_for_rescan(store: ScanStore, scan_id: str) -> SourceTree:
+    """Fetch the same public repository a stored scan came from.
+
+    The URL comes from the stored source, never from the request, so a rescan
+    cannot be pointed at a different repository. An uploaded ZIP cannot be
+    rescanned: its files were deleted when the scan ended.
+    """
+    record = store.get_scan(scan_id)
+    if record is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Scan not found."
+        )
+    source = str(record.get("source", ""))
+    if not source.startswith("github:"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "This scan was of an uploaded ZIP, and uploaded code is deleted "
+                "when the scan ends. Upload the ZIP again to compare."
+            ),
+        )
+    try:
+        return load_from_github(f"https://github.com/{source[len('github:'):]}")
+    except IntakeError as error:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=error.message
+        ) from error
 
 
 def _store_scan(
@@ -336,6 +427,7 @@ def _store_scan(
         scanner_states=result.scanner_states,
         skipped_files=result.skipped_files,
         notes=result.notes,
+        coverage=result.coverage,
     )
     record = store.get_scan(scan_id)
     if record is None:  # pragma: no cover - the row was just written
