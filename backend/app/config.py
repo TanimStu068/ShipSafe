@@ -21,6 +21,9 @@ SESSION_MAX_AGE_SECONDS = 8 * 60 * 60
 LOGIN_WINDOW_SECONDS = 5 * 60
 LOGIN_MAX_FAILURES = 5
 MAX_ACTIVE_SESSIONS = 200
+# How many client addresses the login limiter remembers. An attacker who
+# rotates source addresses would otherwise grow that table without limit.
+MAX_TRACKED_CLIENTS = 10_000
 TEST_DB_ENV_NAME = "SHIPSAFE_DB"
 
 # Optional AI explainer (blueprint section 5). All three must be set for the
@@ -38,6 +41,19 @@ MAX_FILE_BYTES = 1 * 1024 * 1024
 MAX_FILES = 5000
 CLONE_TIMEOUT_SECONDS = 60
 SCAN_TIMEOUT_SECONDS = 60
+
+# A scan runs in a worker thread, so an unauthenticated-but-logged-in client
+# could otherwise start an unbounded number of them at once. Two scans at a
+# time is enough for a lab deployment; a third request is refused rather than
+# queued, so a burst cannot pile up work.
+MAX_CONCURRENT_SCANS = 2
+
+# The explainer can call a paid model, so it is limited per client address.
+# Opening a finding asks for an explanation, so the limit has to allow a
+# reader to work through a report: 60 a minute still stops a client from
+# draining an operator's model budget.
+EXPLAIN_MAX_REQUESTS = 60
+EXPLAIN_WINDOW_SECONDS = 60
 
 # Directories that are never read from a scanned project.
 IGNORED_DIR_NAMES = frozenset({".git", "node_modules", ".venv", "venv", "__pycache__"})

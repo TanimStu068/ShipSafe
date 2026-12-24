@@ -8,12 +8,13 @@ OSV failure marks the scanner as failed, which makes the verdict incomplete.
 
 from __future__ import annotations
 
+import time
 from datetime import datetime, timezone
 
 import pytest
 
 from app.manifests import parse_manifests, parse_package_json, parse_requirements
-from app.models import ScannerName, Severity
+from app.models import ScannerName, ScannerState, Severity, Verdict
 from app.registries import NpmRegistry, OsvClient, PyPiRegistry, TimedCache
 from app.scanners.packages import (
     PackageScanOutcome,
@@ -444,3 +445,50 @@ def test_both_manifests_are_queried_in_one_batch() -> None:
     payload = transport.calls[0]["payload"]
     ecosystems = {query["package"]["ecosystem"] for query in payload["queries"]}
     assert ecosystems == {"npm", "PyPI"}
+
+
+# --- The scan time limit ---------------------------------------------------
+
+
+def test_the_package_check_stops_when_the_deadline_has_passed() -> None:
+    """A check that ran out of time must never read as a clean result."""
+    manifest = parse_requirements(
+        "requirements.txt", "jinja2==2.4.1\nrequests==2.31.0\n"
+    )
+    npm, pypi = registries(not_found_route(), pypi_routes(PYPI_REQUESTS))
+    outcome = scan_packages(
+        manifest, npm, pypi, now=NOW, deadline=time.monotonic() - 1
+    )
+    assert outcome.failed is True
+    assert any("ran out of time" in note for note in outcome.notes)
+    # Nothing was looked up, so nothing may be reported as checked.
+    assert outcome.checked == 0
+    assert outcome.checked_subjects == set()
+
+
+def test_the_advisory_check_stops_when_the_deadline_has_passed() -> None:
+    manifest = parse_requirements("requirements.txt", "jinja2==2.4.1\n")
+    transport = RecordingTransport({"api.osv.dev": (200, OSV_BATCH)})
+    client = OsvClient(transport=transport, cache=TimedCache())
+    outcome = scan_vulnerabilities(
+        manifest, client, deadline=time.monotonic() - 1
+    )
+    assert outcome.failed is True
+    assert any("ran out of time" in note for note in outcome.notes)
+    assert outcome.queried == 0
+    # The registry was never contacted, so the limit really stopped the work.
+    assert transport.calls == []
+
+
+def test_a_scan_that_runs_out_of_time_is_incomplete_not_clean() -> None:
+    manifest = parse_requirements("requirements.txt", "jinja2==2.4.1\n")
+    npm, pypi = registries(not_found_route(), pypi_routes(PYPI_REQUESTS))
+    outcome = scan_packages(
+        manifest, npm, pypi, now=NOW, deadline=time.monotonic() - 1
+    )
+    verdict = compute_verdict(
+        outcome.findings,
+        {ScannerName.PACKAGES.value: ScannerState.FAILED},
+        0,
+    )
+    assert verdict is Verdict.INCOMPLETE

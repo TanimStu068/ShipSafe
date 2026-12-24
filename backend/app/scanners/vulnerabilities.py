@@ -8,6 +8,7 @@ guessed at, and an OSV failure is reported as a failed scanner.
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
 
 from ..manifests import Dependency, ManifestResult
@@ -52,6 +53,7 @@ def scan_vulnerabilities(
     manifest: ManifestResult,
     osv: OsvClient,
     coverage: ScannerCoverage | None = None,
+    deadline: float | None = None,
 ) -> VulnerabilityScanOutcome:
     outcome = VulnerabilityScanOutcome()
 
@@ -72,6 +74,13 @@ def scan_vulnerabilities(
 
     identifiers_by_dependency: dict[int, list[str]] = {}
     for start in range(0, len(pinned), OSV_QUERY_BATCH_SIZE):
+        if deadline is not None and time.monotonic() > deadline:
+            outcome.failed = True
+            outcome.notes.append(
+                "The advisory check ran out of time, so not every dependency was checked."
+            )
+            _record(coverage, manifest, outcome)
+            return outcome
         chunk = pinned[start : start + OSV_QUERY_BATCH_SIZE]
         queries = [
             {
@@ -105,6 +114,13 @@ def scan_vulnerabilities(
             continue
         dependency = pinned[index]
         for identifier in identifiers:
+            if deadline is not None and time.monotonic() > deadline:
+                outcome.failed = True
+                outcome.notes.append(
+                    "The advisory check ran out of time, so not every advisory was described."
+                )
+                _record(coverage, manifest, outcome)
+                return outcome
             if lookups >= MAX_ADVISORY_LOOKUPS:
                 outcome.notes.append(
                     "Too many advisories to describe; the remaining ones were counted but not listed."

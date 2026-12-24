@@ -362,3 +362,63 @@ def test_the_progress_callback_sees_every_scanner_twice() -> None:
     assert [name for name, _ in seen] == [name for name in SCANNER_NAMES for _ in (0, 1)]
     assert [state for _, state in seen[::2]] == ["running"] * 4
     assert all(state in {"ok", "failed"} for _, state in seen[1::2])
+
+
+# --- Bounded concurrency ---------------------------------------------------
+
+
+def test_scans_running_at_once_are_capped(logged_in: TestClient, monkeypatch) -> None:
+    """A logged-in client must not be able to start scans without limit.
+
+    Each background scan holds a thread and can call the network, so the number
+    running at once is capped and a further request is refused straight away
+    rather than queued.
+    """
+    import threading
+
+    from app import main as main_module
+
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow(*args, **kwargs):
+        started.set()
+        release.wait(timeout=20)
+        raise RuntimeError("stopped on purpose")
+
+    monkeypatch.setattr(main_module, "run_scanners", slow)
+
+    data = zip_bytes({"a.py": "x = 1\n"})
+    codes: list[int] = []
+
+    def start() -> None:
+        response = logged_in.post(
+            "/api/scans/progress",
+            files={"upload": ("a.zip", data, "application/zip")},
+        )
+        codes.append(response.status_code)
+
+    threads = [threading.Thread(target=start) for _ in range(5)]
+    for thread in threads:
+        thread.start()
+    assert started.wait(timeout=20)
+    for thread in threads:
+        thread.join(timeout=20)
+    release.set()
+
+    assert sorted(codes) == [202, 202, 429, 429, 429]
+
+
+def test_a_refused_scan_does_not_use_up_a_slot(logged_in: TestClient) -> None:
+    """A request refused at intake must give its slot back."""
+    for _ in range(10):
+        refused = logged_in.post(
+            "/api/scans/progress", params={"url": "https://gitlab.com/owner/repo"}
+        )
+        assert refused.status_code == 400
+    # The slots are still free, so a real scan is accepted.
+    accepted = logged_in.post(
+        "/api/scans/progress",
+        files={"upload": ("a.zip", zip_bytes({"a.py": "x = 1\n"}), "application/zip")},
+    )
+    assert accepted.status_code == 202

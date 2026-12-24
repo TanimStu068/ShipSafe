@@ -22,6 +22,7 @@ from .config import (
     LOGIN_MAX_FAILURES,
     LOGIN_WINDOW_SECONDS,
     MAX_ACTIVE_SESSIONS,
+    MAX_TRACKED_CLIENTS,
     SESSION_COOKIE_NAME,
     SESSION_MAX_AGE_SECONDS,
     Settings,
@@ -76,9 +77,11 @@ class LoginRateLimiter:
         self,
         max_failures: int = LOGIN_MAX_FAILURES,
         window_seconds: int = LOGIN_WINDOW_SECONDS,
+        max_clients: int = MAX_TRACKED_CLIENTS,
     ) -> None:
         self._max_failures = max_failures
         self._window_seconds = window_seconds
+        self._max_clients = max_clients
         self._failures: dict[str, list[float]] = {}
 
     def is_blocked(self, client: str, now: float | None = None) -> bool:
@@ -88,7 +91,13 @@ class LoginRateLimiter:
 
     def record_failure(self, client: str, now: float | None = None) -> None:
         now = time.monotonic() if now is None else now
+        self._drop_idle(now)
         self._failures[client] = self._recent(client, now) + [now]
+        # A client that keeps failing must not push out a client that is being
+        # brute-forced, and the table must not grow without limit when an
+        # attacker rotates source addresses.
+        while len(self._failures) > self._max_clients:
+            self._failures.pop(next(iter(self._failures)))
 
     def clear(self, client: str) -> None:
         self._failures.pop(client, None)
@@ -100,6 +109,12 @@ class LoginRateLimiter:
         recorded = self._failures.get(client, [])
         cutoff = now - self._window_seconds
         return [stamp for stamp in recorded if stamp > cutoff]
+
+    def _drop_idle(self, now: float) -> None:
+        """Forget clients whose whole window has passed."""
+        cutoff = now - self._window_seconds
+        for client in [name for name, stamps in self._failures.items() if all(s <= cutoff for s in stamps)]:
+            del self._failures[client]
 
 
 def client_address(request: Request) -> str:

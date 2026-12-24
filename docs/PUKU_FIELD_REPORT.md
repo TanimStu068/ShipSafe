@@ -942,3 +942,225 @@ read as an incomplete scan.
   installs the server's dependencies too, because they are listed in
   `pyproject.toml`. Splitting them is not done.
 
+
+---
+
+## Task 9 - Security audit and hardening (prompt 9)
+
+**Model:** Claude Opus 4.8
+
+**What was asked**
+Act as a strict judge and attacker. Check blueprint section 8, XSS, login, rate
+limits, SSRF, temporary file cleanup and UI quality. List the problems by
+severity, fix the high and medium ones. Then run ShipSafe on its own repository
+and report the real result. Run the tests, actually try the feature and fix
+failures. Add this entry, commit and push.
+
+**Method**
+Every problem below was reproduced with a script against the real code before
+it was fixed. Suspected problems that did not reproduce are listed as checked
+and not found, because a report that lists a fix for a bug that was never there
+is worse than no report.
+
+### Problems found, by severity
+
+**High 1 - a second secret on the same line leaked in full.**
+`backend/app/scanners/secrets.py` masked only the secret that a given finding
+was about. With two secrets on one line, the first finding's snippet carried
+the second secret in full, into the database, the API and the screen. This
+breaks blueprint section 8 ("mask secrets in the database, logs, API and
+screen").
+Reproduced: a line with an AWS key and a GitHub token produced
+a snippet that still showed the AWS key in full while the GitHub token was
+masked, and the raw key was present in `sqlite3 ... .iterdump()` output.
+Fixed by masking every secret found on a line in every finding for that line.
+Two tests added, one of which reads the SQLite file back and asserts that
+neither value appears in the dump.
+
+**High 2 - scans had no time limit.**
+`SCAN_TIMEOUT_SECONDS` was declared in `config.py` and never read by anything.
+A manifest with 2000 pinned dependencies and a slow registry kept a scan
+running for 400 seconds and held a worker thread the whole time.
+Fixed by passing a deadline into the package and vulnerability scanners. A
+scanner that stops early is marked failed, so the verdict is "Scan incomplete",
+never a clean result. Measured after the fix: 60 seconds, verdict
+"Scan incomplete". Three tests added.
+
+**High 3 - scans ran without any concurrency limit.**
+`POST /api/scans/progress` started a new thread per request with no cap.
+Sixteen simultaneous scans were all accepted and the process reached 44
+threads. A logged-in client could keep doing this.
+Fixed with a semaphore (`MAX_CONCURRENT_SCANS = 2`). A request that cannot get
+a slot is refused with 429 rather than queued, so a burst cannot build a
+backlog. The slot is released on every path, including a request refused at
+intake. Verified: five simultaneous scans give `[202, 202, 429, 429, 429]`, and
+twenty refused requests still leave a slot free. Two tests added.
+
+**Medium 1 - read-only directories survived the temporary-file cleanup.**
+A cloned repository can contain a directory with no write permission.
+`shutil.rmtree(..., ignore_errors=True)` then leaves that subtree on disk, so
+scanned code outlived the scan, which blueprint section 7 forbids.
+Reproduced: a directory at mode 500 survived `rmtree(ignore_errors=True)`.
+Fixed with `remove_tree()`, which makes the failed path writable and retries.
+One test added.
+
+**Medium 2 - the login rate limiter could grow without limit.**
+`LoginRateLimiter._failures` never dropped entries, so an attacker rotating
+source addresses grew the table for the life of the process.
+Fixed with a cap (`MAX_TRACKED_CLIENTS = 10_000`) and a sweep of idle clients.
+Verified: 10,000 distinct addresses at one timestamp leave 100 entries with
+`max_clients=100`; 20 idle clients drop to 1 after the window passes; a blocked
+client is still blocked inside its window and unblocked after it. Two tests
+added.
+
+**Medium 3 - no Content-Security-Policy, and API answers were cacheable.**
+React escapes its text, so this was defence in depth rather than an open hole,
+but nothing stopped a snippet reaching the page as markup. API answers, which
+can hold masked snippets and file names, had no `Cache-Control`, so they could
+sit in a shared cache or the back-button history after a logout.
+Fixed with a strict CSP (`default-src 'self'`, `object-src 'none'`,
+`frame-ancestors 'none'`) and `Cache-Control: no-store` on `/api/*`. A browser
+check confirmed the app renders a full scan with zero CSP violations. Two tests
+added.
+
+**Medium 4 - the explainer had no rate limit.**
+The explainer can call a paid model, so a logged-in client could spend the
+operator's budget by requesting the same explanation repeatedly.
+Fixed with a per-address limit (60 a minute). The limit is applied only after
+the finding is known to exist, so a wrong id cannot be used to spend budget.
+
+### Checked and found sound
+
+- **SSRF.** 22 crafted URLs were tried against `parse_github_url`: credentials,
+  a port, a look-alike host (`github.com.evil.com`), a trailing dot, a
+  full-width dot, `127.0.0.1`, `[::1]`, `file://`, encoded traversal, a query
+  string, a fragment and a null byte. All were refused. The clone command is
+  built only from the validated slug and runs with `GIT_ALLOW_PROTOCOL=https`,
+  hooks and submodules disabled.
+- **XSS.** No `dangerouslySetInnerHTML`, `innerHTML` or `eval` in `frontend/src`.
+  Snippets render as text inside `<pre><code>`; a browser test asserts the
+  rendered node has no child elements.
+- **Zip bombs.** A ZIP whose headers lie about the uncompressed size is bounded
+  by the per-file and total byte limits, which are checked against the bytes
+  actually read.
+- **Upload spooling.** A 60 MB upload (three times the limit) is rejected with
+  413 and leaves no temporary file behind.
+- **Session tokens.** 43 characters from `secrets.token_urlsafe`, 2000 of 2000
+  unique.
+- **Path traversal.** The existing tests for `/..%2f..%2fetc%2fpasswd` and the
+  `/api` JSON 404 behaviour still pass.
+- **Frontend refetch.** A suspected infinite refetch loop in the History screen
+  did not reproduce: one API call in 4 seconds. Not changed.
+- **`db.py` SQL.** The self-scan flags `PRAGMA table_info({table})` as string
+  building. The names come only from the `ADDED_COLUMNS` constant in that
+  module, never from a request or from scanned content, so the finding is a
+  false positive.
+
+### ShipSafe run on its own repository
+
+Run with `python -m app.cli scan ..` from `backend/`, then again against a
+`git archive HEAD` export of the tracked files only.
+
+| Scan | Verdict | Exit | Critical | High | Medium | Skipped |
+|------|---------|------|----------|------|--------|---------|
+| Working tree | Do not ship | 1 | 2 | 174 | 32 | 2 |
+| Tracked files only | Do not ship | 1 | 2 | 76 | 24 | 1 |
+
+Both runs reported `packages: failed` with the note "The npm registry could not
+be reached", so package names were not checked. The exit code stayed 1 because
+high findings exist, which is the documented precedence.
+
+The result is dominated by files that are not product code:
+
+- 88 of the 208 working-tree findings are in `.pytest_cache/v/cache/nodeids`,
+  which is gitignored. The 86 fewer findings in the tracked-only run are almost
+  all this cache.
+- 16 are in `demo-app/`, the deliberately flawed demo, also gitignored.
+- The two critical findings are both test fixtures: a fake private key header in
+  `backend/tests/test_scan_api.py` and one in
+  `backend/tests/test_secrets_scanner.py`. Neither is a real credential.
+- The 10 findings in real product source (`backend/app`, `frontend/src`) are
+  false positives on regex constants and on token generation, for example
+  `SECRET_WORD = "..."` in the secrets scanner and `token = secrets.token_urlsafe(...)`
+  in `auth.py`.
+- Two advisories are real and worth knowing: `pytest==8.3.4` (GHSA-6w46-j5rx-g56g,
+  tmpdir handling) and `fflate==0.8.2` (GHSA-px8p-9vwx-vf98, an infinite loop on
+  a malformed ZIP64). `fflate` is a devDependency used only by the browser tests
+  to build ZIPs, so it is not in the shipped bundle. Neither was changed in this
+  task: both are pinned versions the blueprint chose, and changing them is a
+  separate decision.
+
+The report itself holds no raw secret: no private key header, no `AKIA`, no
+`ghp_` appears anywhere in the 76 KB JSON. That is the masking working.
+
+### What worked
+
+- Every high and medium problem was reproduced before it was fixed and
+  re-measured after.
+- `pytest` in `backend/`: 533 passed, 1 warning, exit 0. That is 12 more than
+  the 521 of Task 8.
+- `semgrep --test --config app/rules tests/risky_code`: 15/15.
+- `npm run build` (`tsc --noEmit && vite build`): clean.
+- The browser suite against a server running the fixed code: 76 passed across
+  the 360 px and 1280 px projects.
+
+### Errors
+
+1. `python -m app.cli scan .` from the repository root failed with
+   `ModuleNotFoundError: No module named 'app'`, because the package lives in
+   `backend/`. The scan was re-run from `backend/` with `..` as the folder.
+2. A test of my own, `test_the_security_headers_include_a_content_policy`, and
+   one beside it failed with `NameError: name 'client' is not defined`. I
+   appended them without the `client` fixture parameter.
+3. A browser test, "An injected comment changes nothing in the verdict or the
+   explanation", timed out at 120 s after I added the explainer limit. The
+   server log showed 3 answers with 429: the suite makes 29 explain calls from
+   one address and my limit of 20 a minute was too tight.
+4. Port 8080 was already serving a ShipSafe process from an earlier session,
+   started before this task's changes. It answered without the new CSP header,
+   which confirmed it was running the old code.
+
+### Fixes
+
+1. Ran the scan from `backend/` against the parent directory. No code change.
+2. Added the `client: TestClient` parameter to both tests.
+3. Raised the limit to 60 a minute and moved the check to after the finding is
+   looked up. The suite then passed 76/76. The limit was changed, not the test,
+   because a reader working through a report legitimately makes many requests.
+4. Started servers for this task on ports 8101, 8102 and 8103 and pointed the
+   browser suite at them with `SHIPSAFE_BASE_URL`. The process on 8080 was left
+   alone. All three servers were stopped by matching their own `APP_PORT`
+   environment value, so no unrelated process was touched.
+
+### Retries
+
+- `tests/test_secrets_scanner.py`: 1 run, 39 passed.
+- `tests/test_package_scanners.py`: 1 run, 46 passed.
+- `tests/test_auth_and_health.py`: 2 runs, 23 passed with 2 failures of my own
+  making, then 25 passed.
+- `tests/test_progress_api.py`: 1 run, 29 passed.
+- `tests/test_clone_and_demo.py`: 1 run, 22 passed.
+- The full backend suite: 3 runs, 523, 523 and 533 passed.
+- The browser suite: 2 runs, 75 passed with 1 failure, then 76 passed.
+- The self-scan: 2 runs, one over the working tree and one over a tracked-file
+  export.
+
+### Not done, or worth knowing
+
+- The cookie is still `Secure=False`, because the lab Load Balancer URL is plain
+  HTTP and a Secure cookie would not be sent over it. On an HTTPS deployment the
+  flag should be turned on; there is no setting for it yet.
+- The login limiter keys on `request.client`, not on a forwarded header, so
+  behind a Load Balancer every client shares one bucket. A client behind a
+  shared address can be locked out by another client's failures. Trusting
+  `X-Forwarded-For` would be worse unless the proxy is known to overwrite it, so
+  this was left as it is.
+- `SCAN_TIMEOUT_SECONDS` bounds the two network scanners. A single Semgrep run
+  keeps its own 45 second limit, and a clone keeps its 60 second limit, so a
+  whole scan can still take a little over two minutes in the worst case.
+- The concurrency cap is two. On a busier deployment that is a configuration
+  value, not a code change, but there is no environment variable for it yet.
+- The self-scan does not check package names, because the npm registry was
+  unreachable from this machine. A run with network access would also report
+  `packages`.
+- The two real advisories above (`pytest`, `fflate`) were not fixed.

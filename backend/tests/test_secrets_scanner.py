@@ -132,6 +132,59 @@ def test_masked_snippet_never_contains_the_secret() -> None:
         assert REDACTED in finding.masked_snippet
 
 
+
+def test_every_finding_on_a_line_masks_every_secret_on_that_line() -> None:
+    """A stored snippet is returned by the API and shown on screen.
+
+    Two secrets on one line produce two findings. Each snippet must mask both
+    values, or the second finding's snippet carries the first secret in full.
+    """
+    line = f'AWS = "{FAKE_AWS_KEY}" and TOKEN = "{FAKE_GITHUB_TOKEN}"\n'
+    findings = scan({"app.py": line})
+    assert len(findings) == 2
+    for finding in findings:
+        for secret in (FAKE_AWS_KEY, FAKE_GITHUB_TOKEN):
+            assert secret not in finding.masked_snippet
+
+
+def test_no_secret_reaches_storage_when_two_secrets_share_a_line(
+    tmp_path: Path,
+) -> None:
+    """The same guarantee, checked against what is actually written to disk."""
+    from app.db import ScanStore
+    from app.verdict import compute_verdict
+
+    tree = SourceTree(
+        source="zip",
+        files=[
+            SourceFile(
+                "app.py",
+                f'AWS = "{FAKE_AWS_KEY}" and TOKEN = "{FAKE_GITHUB_TOKEN}"\n',
+            )
+        ],
+    )
+    result = run_scanners(tree)
+    store = ScanStore(tmp_path / "scan.db")
+    try:
+        store.create_scan(
+            source=result.source,
+            status="complete",
+            verdict=compute_verdict(result.findings, result.scanner_states, 0),
+            findings=result.findings,
+            scanner_states=result.scanner_states,
+            skipped_files=0,
+            notes=result.notes,
+        )
+        raw = sqlite3.connect(tmp_path / "scan.db")
+        try:
+            dump = "\n".join(raw.iterdump())
+        finally:
+            raw.close()
+    finally:
+        store.close()
+    for secret in (FAKE_AWS_KEY, FAKE_GITHUB_TOKEN):
+        assert secret not in dump
+
 def test_masked_snippet_keeps_the_variable_name() -> None:
     findings = scan({"app/config.py": f'DB_PASSWORD = "{FAKE_PASSWORD}"\n'})
     assert findings[0].masked_snippet.startswith("DB_PASSWORD")

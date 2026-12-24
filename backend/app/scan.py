@@ -11,6 +11,7 @@ blocks shipping.
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Callable
 
 from .fetch import SourceTree
@@ -24,6 +25,7 @@ from .scanners import (
     scan_secrets,
     scan_vulnerabilities,
 )
+from .config import SCAN_TIMEOUT_SECONDS
 
 logger = logging.getLogger("shipsafe.scan")
 
@@ -44,13 +46,21 @@ def run_scanners(
     pypi: PyPiRegistry | None = None,
     osv: OsvClient | None = None,
     on_scanner: Callable[[str, str], None] | None = None,
+    timeout_seconds: float | None = SCAN_TIMEOUT_SECONDS,
 ) -> ScanResult:
     """Scan an intake result. Never logs or returns file content.
 
     ``on_scanner`` is called with ``(scanner name, state)`` before and after
     each scanner, so the Progress screen can show them ticking off. It receives
     only ShipSafe's own scanner names and states.
+
+    The network scanners stop once ``timeout_seconds`` has passed. A scanner
+    that stops early is marked failed, so the verdict is "Scan incomplete" and
+    never a clean result for code that was not checked.
     """
+    deadline = (
+        time.monotonic() + timeout_seconds if timeout_seconds is not None else None
+    )
     result = ScanResult(source=tree.source, skipped_files=tree.skipped_files)
     result.notes.extend(tree.notes)
     coverage = result.coverage
@@ -79,13 +89,17 @@ def run_scanners(
             if scanner is ScannerName.SECRETS:
                 result.findings.extend(scan_secrets(files, scanner_coverage))
             elif scanner is ScannerName.PACKAGES:
-                outcome = scan_packages(manifest, npm, pypi, coverage=scanner_coverage)
+                outcome = scan_packages(
+                    manifest, npm, pypi, coverage=scanner_coverage, deadline=deadline
+                )
                 result.findings.extend(outcome.findings)
                 _add_notes(result, outcome.notes)
                 if outcome.failed:
                     raise _ScannerFailed
             elif scanner is ScannerName.VULNERABILITIES:
-                outcome = scan_vulnerabilities(manifest, osv, coverage=scanner_coverage)
+                outcome = scan_vulnerabilities(
+                    manifest, osv, coverage=scanner_coverage, deadline=deadline
+                )
                 result.findings.extend(outcome.findings)
                 _add_notes(result, outcome.notes)
                 if outcome.failed:

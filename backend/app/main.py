@@ -27,7 +27,10 @@ from .auth import (
 )
 from .ai import explain_finding
 from .config import (
+    EXPLAIN_MAX_REQUESTS,
+    EXPLAIN_WINDOW_SECONDS,
     FRONTEND_DIST,
+    MAX_CONCURRENT_SCANS,
     MAX_UPLOAD_BYTES,
     SESSION_COOKIE_NAME,
     VERSION,
@@ -74,10 +77,19 @@ def create_app() -> FastAPI:
     limiter = LoginRateLimiter()
     store = ScanStore(database_path())
     jobs = ScanJobStore()
+    # A background scan holds a thread and can call the network, so the number
+    # running at once is capped. Without this a logged-in client could start
+    # scans until the process runs out of threads or memory.
+    scan_slots = threading.Semaphore(MAX_CONCURRENT_SCANS)
+    explain_limiter = LoginRateLimiter(
+        max_failures=EXPLAIN_MAX_REQUESTS, window_seconds=EXPLAIN_WINDOW_SECONDS
+    )
     app.state.sessions = sessions
     app.state.limiter = limiter
     app.state.store = store
     app.state.jobs = jobs
+    app.state.scan_slots = scan_slots
+    app.state.explain_limiter = explain_limiter
     # Set by tests to record what would be sent to a model. None means the real
     # HTTP transport is used, and only when AI_BASE_URL, AI_API_KEY and
     # AI_MODEL are all set.
@@ -89,6 +101,22 @@ def create_app() -> FastAPI:
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
+        # The app loads only its own bundled script and stylesheet, so every
+        # other source is refused. This is the defence in depth behind React's
+        # own escaping: if a snippet ever reached the page as markup, the
+        # browser would refuse to run it.
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self'; style-src 'self'; "
+            "img-src 'self' data:; font-src 'self'; connect-src 'self'; "
+            "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; "
+            "form-action 'self'",
+        )
+        if request.url.path.startswith(API_PREFIX):
+            # An API answer can name scanned files and hold masked snippets, so
+            # it must not be left in a shared cache or in the back-button
+            # history after a logout.
+            response.headers.setdefault("Cache-Control", "no-store")
         return response
 
     @app.exception_handler(IntakeError)
@@ -200,10 +228,15 @@ def create_app() -> FastAPI:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Send a GitHub URL or upload a ZIP file.",
             )
-        if upload is not None:
-            tree = load_from_zip(_read_upload(upload))
-        else:
-            tree = load_from_github(url or "")
+        _take_scan_slot(scan_slots)
+        try:
+            if upload is not None:
+                tree = load_from_zip(_read_upload(upload))
+            else:
+                tree = load_from_github(url or "")
+        except BaseException:
+            scan_slots.release()
+            raise
 
         job = jobs.create()
 
@@ -219,6 +252,8 @@ def create_app() -> FastAPI:
                 logger.error("background scan %s failed", job.job_id)
                 jobs.fail(job.job_id, "The scan could not be completed.")
                 return
+            finally:
+                scan_slots.release()
             jobs.finish(job.job_id, str(record["id"]))
 
         threading.Thread(target=work, name=f"shipsafe-scan-{job.job_id[:8]}", daemon=True).start()
@@ -263,7 +298,12 @@ def create_app() -> FastAPI:
     def rescan_with_progress(scan_id: str, request: Request) -> dict[str, object]:
         """Repeat a GitHub scan as a job, so the Progress screen can follow it."""
         require_login(request, load_settings(), sessions)
-        tree = _tree_for_rescan(store, scan_id)
+        _take_scan_slot(scan_slots)
+        try:
+            tree = _tree_for_rescan(store, scan_id)
+        except BaseException:
+            scan_slots.release()
+            raise
 
         job = jobs.create()
 
@@ -277,6 +317,8 @@ def create_app() -> FastAPI:
                 logger.error("background rescan %s failed", job.job_id)
                 jobs.fail(job.job_id, "The scan could not be completed.")
                 return
+            finally:
+                scan_slots.release()
             jobs.finish(job.job_id, str(record["id"]))
 
         threading.Thread(target=work, name=f"shipsafe-rescan-{job.job_id[:8]}", daemon=True).start()
@@ -331,6 +373,9 @@ def create_app() -> FastAPI:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND, detail="Finding not found."
             )
+        # Counted only once the finding is known to exist, so a wrong id
+        # cannot be used to spend the operator's model budget.
+        _take_explain_slot(explain_limiter, request)
         language = normalise_language(payload.language)
         explanation = explain_finding(
             _finding_from_record(record),
@@ -365,6 +410,36 @@ def _read_upload(upload: UploadFile) -> bytes:
             detail="That upload is larger than the limit.",
         )
     return data
+
+
+def _take_scan_slot(slots: threading.Semaphore) -> None:
+    """Take a scan slot, or refuse the request when the server is busy.
+
+    A refused request is answered immediately rather than queued, so a burst
+    of scans cannot build a backlog that keeps the server busy long after the
+    client stopped asking.
+    """
+    if not slots.acquire(blocking=False):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="ShipSafe is already running as many scans as it allows. Try again shortly.",
+        )
+
+
+def _take_explain_slot(limiter: LoginRateLimiter, request: Request) -> None:
+    """Limit explainer requests per client address.
+
+    The explainer can call a paid model, so an authenticated client could
+    otherwise spend the operator's budget by asking for the same explanation
+    over and over.
+    """
+    client = client_address(request)
+    if limiter.is_blocked(client):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many explanation requests. Try again shortly.",
+        )
+    limiter.record_failure(client)
 
 
 def _finding_from_record(record: dict[str, object]) -> Finding:

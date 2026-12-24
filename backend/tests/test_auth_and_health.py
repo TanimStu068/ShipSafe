@@ -160,3 +160,35 @@ def test_rate_limiter_clear_and_reset() -> None:
     limiter.record_failure("1.2.3.4", now=0.0)
     limiter.reset()
     assert limiter.is_blocked("1.2.3.4", now=1.0) is False
+
+
+def test_the_login_limiter_table_is_bounded() -> None:
+    """An attacker rotating source addresses must not grow the table forever."""
+    limiter = LoginRateLimiter(max_failures=5, window_seconds=60, max_clients=50)
+    for index in range(5000):
+        limiter.record_failure(f"10.0.{index // 256}.{index % 256}", now=0.0)
+    assert len(limiter._failures) <= 50
+
+
+def test_idle_clients_are_forgotten() -> None:
+    limiter = LoginRateLimiter(max_failures=5, window_seconds=60, max_clients=50)
+    for index in range(20):
+        limiter.record_failure(f"c{index}", now=0.0)
+    assert len(limiter._failures) == 20
+    # A new failure after the window has passed forgets the idle entries.
+    limiter.record_failure("fresh", now=1000.0)
+    assert len(limiter._failures) == 1
+
+
+def test_the_security_headers_include_a_content_policy(client: TestClient) -> None:
+    response = client.get("/api/health")
+    policy = response.headers["content-security-policy"]
+    assert "default-src 'self'" in policy
+    assert "object-src 'none'" in policy
+    assert "frame-ancestors 'none'" in policy
+
+
+def test_api_answers_are_not_stored_in_a_cache(client: TestClient) -> None:
+    """An API answer can hold a masked snippet and a file name."""
+    response = client.get("/api/health")
+    assert response.headers["cache-control"] == "no-store"

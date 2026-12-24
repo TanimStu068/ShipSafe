@@ -50,6 +50,32 @@ class IntakeError(Exception):
         self.message = message
 
 
+def remove_tree(path: str | Path) -> bool:
+    """Delete a directory tree, including read-only entries.
+
+    A scanned repository can contain directories with no write permission.
+    ``shutil.rmtree(..., ignore_errors=True)`` then leaves that subtree on
+    disk, so scanned code would outlive the scan. The offending directory is
+    made writable and the removal is retried.
+
+    Returns True when nothing is left behind.
+    """
+    target = Path(path)
+
+    def make_writable(function, failed_path, _excinfo):
+        try:
+            os.chmod(failed_path, stat.S_IRWXU)
+            parent = os.path.dirname(failed_path)
+            if parent:
+                os.chmod(parent, stat.S_IRWXU)
+            function(failed_path)
+        except OSError:
+            pass
+
+    shutil.rmtree(target, onexc=make_writable)
+    return not target.exists()
+
+
 @dataclass(frozen=True)
 class SourceFile:
     path: str
@@ -119,7 +145,7 @@ def load_from_github(url: str) -> SourceTree:
         tree = _read_directory(Path(workdir) / "repo", source=f"github:{slug}")
         return tree
     finally:
-        shutil.rmtree(workdir, ignore_errors=True)
+        remove_tree(workdir)
 
 
 def _clone(clone_url: str, destination: Path) -> None:

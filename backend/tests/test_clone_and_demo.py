@@ -343,3 +343,24 @@ def test_clone_directory_is_deleted_when_the_clone_fails(
 
     for path in created:
         assert not Path(path).exists()
+
+
+def test_a_read_only_directory_in_a_clone_is_still_deleted(tmp_path: Path) -> None:
+    """A repository can hold a directory with no write permission.
+
+    ``shutil.rmtree(..., ignore_errors=True)`` leaves such a subtree behind, so
+    scanned code would outlive the scan. ``remove_tree`` must remove it.
+    """
+    from app.fetch import remove_tree
+
+    root = tmp_path / "work"
+    inner = root / "read-only"
+    inner.mkdir(parents=True)
+    (inner / "leak.py").write_text("SCANNED = 1\n")
+    os.chmod(inner, 0o500)
+    try:
+        remove_tree(root)
+        assert not root.exists()
+    finally:
+        if inner.exists():
+            os.chmod(inner, 0o700)

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import difflib
 import re
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
@@ -79,6 +80,7 @@ def scan_packages(
     pypi: PyPiRegistry,
     now: datetime | None = None,
     coverage: ScannerCoverage | None = None,
+    deadline: float | None = None,
 ) -> PackageScanOutcome:
     outcome = PackageScanOutcome(notes=list(manifest.notes))
     now = now or datetime.now(timezone.utc)
@@ -94,6 +96,14 @@ def scan_packages(
         coverage.known_subjects.update(outcome.known_subjects)
 
     for dependency in manifest.dependencies:
+        if deadline is not None and time.monotonic() > deadline:
+            # The scan ran out of time. What was not looked up is unknown, so
+            # the scanner is marked failed rather than reporting a clean result.
+            outcome.failed = True
+            outcome.notes.append(
+                "The package check ran out of time, so not every dependency was checked."
+            )
+            break
         if not dependency.resolvable:
             outcome.not_checked += 1
             outcome.findings.append(

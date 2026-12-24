@@ -165,7 +165,14 @@ def _scan_file(
             # completely and a finding here cannot be confirmed as fixed.
             complete = False
             continue
-        for candidate in _scan_line(line, is_env_file):
+        candidates = _scan_line(line, is_env_file)
+        if not candidates:
+            continue
+        # Every secret on the line is masked in every finding for that line.
+        # A snippet is stored, returned by the API and shown on screen, so one
+        # finding's snippet must not carry another finding's value.
+        line_secrets = [candidate.secret for candidate in candidates]
+        for candidate in candidates:
             findings.append(
                 Finding(
                     scanner=ScannerName.SECRETS,
@@ -173,7 +180,7 @@ def _scan_file(
                     severity=candidate.severity,
                     file=path,
                     line=line_number,
-                    masked_snippet=mask_snippet(line, [candidate.secret]),
+                    masked_snippet=mask_snippet(line, line_secrets),
                     fingerprint=make_fingerprint(
                         ScannerName.SECRETS,
                         candidate.rule,
