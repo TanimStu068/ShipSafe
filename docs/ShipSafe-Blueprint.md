@@ -76,9 +76,20 @@ Browser / CLI / GitHub Action
 | Database | SQLite |
 | Tests | pytest, Playwright |
 
+**Pre-push guard (local gate).** `shipsafe guard install` writes a git
+`pre-push` hook. It scans the tree of every commit being pushed with the same
+four scanners and blocks the push on a new high or critical finding, printing
+the file, line and fix. A finding already on the remote side of the ref is not
+new, and a finding listed in `.shipsafe-baseline.json` with a written reason is
+accepted and never blocks; an ignore without a reason is refused. A scan that
+did not finish - a failed scanner, a skipped file, an unreadable tree - blocks
+the push, so an unfinished scan is never a clean result. An existing hook is
+never overwritten. `git push --no-verify` bypasses the hook, so the GitHub
+Action is the second gate and is not skipped by it.
+
 ```
 shipsafe/
-  backend/app/  main.py fetch.py models.py verdict.py ai.py db.py scanners/ rules/
+  backend/app/  main.py fetch.py models.py verdict.py ai.py db.py cli.py guard.py scanners/ rules/
   backend/tests/
   frontend/src/ pages/ components/ api.ts
   scripts/make_demo.py

@@ -1,4 +1,4 @@
-"""The ``shipsafe scan <folder>`` command.
+"""The ``shipsafe scan <folder>`` and ``shipsafe guard`` commands.
 
 This runs the same four scanners over a folder on this machine that the server
 runs over a clone or an upload, so a finding has the same rule, severity and
@@ -38,6 +38,7 @@ from typing import Any
 
 from .config import VERSION
 from .fetch import IntakeError, load_from_folder
+from .guard import GuardError, add_ignore, install_hook
 from .models import (
     SEVERITY_RANK,
     Finding,
@@ -234,6 +235,55 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="also write the JSON report to this file",
     )
+
+    guard = commands.add_parser(
+        "guard",
+        help="install and maintain the git pre-push guard",
+        description=(
+            "Install a git pre-push hook that scans the commits being pushed and "
+            "blocks the push on a new high or critical finding."
+        ),
+    )
+    guard_commands = guard.add_subparsers(
+        dest="guard_command", required=True, metavar="guard command"
+    )
+
+    guard_commands.add_parser(
+        "install",
+        help="write the pre-push hook, never replacing an existing one",
+        description=(
+            "Write .git/hooks/pre-push. An existing hook is never overwritten: "
+            "ShipSafe refuses and tells you to merge it by hand."
+        ),
+    )
+
+    ignore = guard_commands.add_parser(
+        "ignore",
+        help="accept one finding in the baseline, with a written reason",
+        description=(
+            "Record one finding fingerprint in .shipsafe-baseline.json so it "
+            "stops blocking pushes. A written reason is required."
+        ),
+    )
+    ignore.add_argument("fingerprint", help="the fingerprint printed by the guard")
+    ignore.add_argument(
+        "--reason",
+        required=True,
+        help="why this finding is accepted (required, and stored in the baseline)",
+    )
+    ignore.add_argument("--rule", default="", help="the rule name, for the record")
+    ignore.add_argument("--file", default="", help="the file, for the record")
+    ignore.add_argument("--line", type=int, default=0, help="the line, for the record")
+
+    guard_commands.add_parser(
+        "check",
+        help="run the guard by hand against a ref line on stdin",
+        description=(
+            "The same check the installed hook runs. Git's "
+            "'<local ref> <local sha> <remote ref> <remote sha>' lines are read "
+            "from stdin."
+        ),
+    )
     return parser
 
 
@@ -244,8 +294,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     parser = _build_parser()
     arguments = parser.parse_args(argv)
-    if arguments.command != "scan":  # pragma: no cover - argparse requires scan
-        parser.error("the only command is scan")
+    if arguments.command == "guard":
+        return _guard(arguments)
+    if arguments.command != "scan":  # pragma: no cover - argparse requires a command
+        parser.error("the only commands are scan and guard")
 
     report, code = scan_folder(arguments.folder)
     _emit(report, arguments.output)
@@ -259,6 +311,44 @@ def main(argv: Sequence[str] | None = None) -> int:
             "shipsafe: the scan is incomplete, so this result does not cover everything.\n"
         )
     return code
+
+
+def _guard(arguments: argparse.Namespace) -> int:
+    """Run one ``shipsafe guard`` subcommand."""
+    if arguments.guard_command == "check":
+        from .guard import main as guard_main
+
+        return guard_main(["check"])
+
+    try:
+        from .guard import find_repository
+
+        repository = find_repository(".")
+        if arguments.guard_command == "install":
+            result = install_hook(repository)
+            sys.stdout.write(f"shipsafe: wrote {result.hook_path}\n")
+            if result.baseline_created:
+                sys.stdout.write(f"shipsafe: created {result.baseline_path}\n")
+            sys.stdout.write(
+                "shipsafe: the hook scans the commits being pushed and blocks a new "
+                "high or critical finding. `git push --no-verify` bypasses it; the "
+                "GitHub Action is the second gate.\n"
+            )
+            return EXIT_NO_HIGH_FINDINGS
+
+        path = add_ignore(
+            repository,
+            arguments.fingerprint,
+            arguments.reason,
+            rule=arguments.rule,
+            file=arguments.file,
+            line=arguments.line,
+        )
+        sys.stdout.write(f"shipsafe: recorded {arguments.fingerprint} in {path}\n")
+        return EXIT_NO_HIGH_FINDINGS
+    except GuardError as error:
+        sys.stderr.write(f"shipsafe: {error}\n")
+        return EXIT_USAGE
 
 
 if __name__ == "__main__":  # pragma: no cover - module entry point

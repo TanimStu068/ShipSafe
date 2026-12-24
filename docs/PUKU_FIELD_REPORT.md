@@ -1317,3 +1317,154 @@ and all project diagrams in a white-background PDF.
 - The GitHub Action was not run on GitHub-hosted runners in this task.
 - The real `pytest==8.3.4` and `fflate==0.8.2` advisories recorded in Task 9
   were not remediated.
+
+---
+
+## Task 11 - Pre-push guard (blueprint section 7, local gate)
+
+**Model:** Claude Opus 4.8
+
+**What was asked**
+Add `shipsafe guard install`, which adds a git pre-push hook that scans the
+commits being pushed and blocks the push on a new high or critical finding. Show
+file, line and fix. Do not overwrite an existing hook. Add a baseline so old
+accepted findings do not block, with every ignore needing a written reason. A
+scanner failure must be reported clearly and block by default. Document that
+`git push --no-verify` bypasses the hook and that the GitHub Action is the
+second gate. Add tests, run all old and new tests, try the feature for real,
+update the README and the blueprint, log here, commit and push.
+
+**What was built**
+- `backend/app/guard.py` - the guard.
+  - `install_hook()` writes `.git/hooks/pre-push` with an exclusive create
+    (`open(..., "x")`), so an existing hook is never overwritten; the hook is
+    made executable and the interpreter path and the directory holding the `app`
+    package are written into it, so the hook works without ShipSafe on `PATH`.
+    `core.hooksPath` is honoured through `git rev-parse --git-path hooks`.
+  - `scan_commit()` reads one commit's tree with `git archive --format=zip` on
+    stdout and feeds the bytes to the existing in-memory ZIP intake, so the
+    limits, refusals and masking are the same as the web application and nothing
+    is written to disk. Every commit in the push is scanned, not only the tip, so
+    a secret added and then removed still blocks.
+  - The decision: a baseline ignore with a written reason is accepted; a finding
+    already present on the remote side of the ref is not new; anything else high
+    or critical blocks and is printed with severity, rule, file, line, the fix
+    from ShipSafe's own explanation table and the fingerprint.
+  - Fails closed: a scanner that failed, a skipped file, an unreadable tree, a
+    malformed baseline, a malformed ref line or a push of more than 50 commits
+    blocks the push and prints the reason. A finding that was found is still
+    printed, so a failed scanner cannot hide one.
+  - `add_ignore()` writes `.shipsafe-baseline.json`. The reason is required; an
+    empty one is refused, and a baseline file containing an entry without a
+    reason blocks the push until it is fixed.
+  - Git is run with `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_GLOBAL=/dev/null` and
+    `GIT_OPTIONAL_LOCKS=0`. Commit ids from stdin are validated against a
+    40-hex-digit pattern before they reach a command line.
+- `backend/app/cli.py` - `shipsafe guard install`, `shipsafe guard ignore
+  <fingerprint> --reason ...` and `shipsafe guard check`.
+- `backend/tests/test_guard.py` - 24 tests, each against a real git repository
+  in a temporary directory, with recorded registries so nothing touches the
+  network.
+- `README.md` - a "Pre-push guard" section (install, what counts as new, the
+  baseline, scanner failure, the bypass and the second gate) and three new
+  limitations.
+- `docs/ShipSafe-Blueprint.md` - the guard recorded in section 7 next to the
+  architecture, and `guard.py` added to the layout.
+
+**What worked**
+- Full backend suite, final run: `cd backend && ../.venv/bin/python -m pytest -q`
+  -> 557 passed, 1 warning (the same Starlette `anyio` deprecation), process
+  exit 0. That is 24 more than the 533 of Task 10.
+- Semgrep rule self-test: `.venv/bin/semgrep --test --metrics=off --config
+  backend/app/rules backend/tests/risky_code` -> 15/15.
+- Tried for real in a throwaway repository (`/tmp/guardtrial/work`) with a bare
+  remote, using the installed hook, not the Python API:
+  1. `shipsafe guard install` -> wrote `.git/hooks/pre-push` (mode 755) and
+     created `.shipsafe-baseline.json`. Exit 0.
+  2. A second `shipsafe guard install` -> refused with "already exists, so
+     ShipSafe did not overwrite it", exit 3.
+  3. A commit with a fake AWS key, then `git push origin main` -> **blocked**,
+     `git push` exit 1. The output showed
+     `high  aws-access-key-id  config.py:1`, the plain-language title, `Fix:`
+     and the fingerprint `379dad33f68b0521`. The raw key was not printed.
+  4. `shipsafe guard ignore <fingerprint> --reason "  "` -> refused, exit 3,
+     "A written reason is required."
+  5. `shipsafe guard ignore <fingerprint> --reason "documented demo fixture, not
+     a live key"` -> written to `.shipsafe-baseline.json`, exit 0. The next
+     `git push` passed and the output listed the accepted finding with its
+     reason. The remote then held both commits.
+  6. A commit adding `subprocess.check_output("tar " + p, shell=True)`, pushed
+     with `SEMGREP_BIN` pointed at a path that does not exist -> **blocked**,
+     `git push` exit 1, with "the scan did not finish" and "The risky-code
+     scanner could not run, so risky code was not checked."
+  7. The same push with `git push --no-verify` -> went through, exit 0. The
+     bypass behaves exactly as documented.
+  8. A later clean commit, pushed with the hook still installed -> allowed,
+     with "already on the remote, not new: python-subprocess-shell-true
+     risky.py:3" and the baseline entry, exit 0.
+
+**Errors**
+1. The first trial run of `shipsafe guard install` was executed from the
+   ShipSafe repository itself, so it wrote `.git/hooks/pre-push` and
+   `.shipsafe-baseline.json` into the repository being worked on. Both were
+   removed immediately and the trial was repeated in the throwaway repository.
+2. The first version of `check()` scanned only the tip commit of each ref and
+   counted commits with `git rev-list --count`. That would have let a secret
+   added in one commit and removed in a later one pass the guard, because only
+   the final tree was read. Caught while reading the code back, before the
+   feature was tried.
+3. `commits_being_pushed()` returned a count, so a very large push would have
+   been scanned commit by commit with no ceiling.
+
+**Fixes**
+1. Removed the two files and re-ran the trial in `/tmp/guardtrial/work`. No
+   repository source was affected; `git status` showed only the intended
+   changes.
+2. Changed the guard to list the commits with `git rev-list <remote>..<local>`
+   and scan every one of them. A test,
+   `test_a_secret_removed_in_a_later_commit_still_blocks`, covers it.
+3. Added `MAX_COMMITS_SCANNED = 50`. A larger push is refused with a message
+   asking for smaller pushes, rather than partly checked.
+
+**Retries**
+- `backend/tests/test_guard.py`: 2 runs, 21 passed, then 24 passed after the
+  three `shipsafe guard` command tests were added.
+- The full backend suite: 3 runs - 554 passed after the guard was written, 557
+  passed twice after the command tests and the documentation.
+- Semgrep rule self-test: 1 run, 15/15.
+- The live trial: 8 steps, each run once; step 3's push was repeated in step 5
+  after the baseline entry was added.
+
+**Tests**
+- `tests/test_guard.py`: installing writes an executable hook and an empty
+  baseline; an existing hook is never overwritten and its content is unchanged;
+  a folder that is not a repository is refused; an ignore with no reason is
+  refused; a baseline entry with an empty or missing reason is refused; a
+  baseline that is not JSON is refused; an ignore is written with its reason;
+  ref lines are parsed and a malformed one is refused; a delete push (all-zero
+  local id) is allowed; a new high finding blocks and prints file, line and fix
+  without the secret; a clean push is allowed when every scanner finishes and
+  blocked as incomplete when Semgrep is missing; an accepted finding does not
+  block and its reason is shown; a finding already on the remote is not new; a
+  secret removed in a later commit still blocks; a failed scanner blocks, names
+  the scanner and still shows the finding; an unreadable push blocks; a
+  malformed baseline blocks; the block message names `--no-verify` and the
+  GitHub Action; the hook entry point refuses other arguments; and the three
+  `shipsafe guard` command cases.
+
+**Not done, or worth knowing**
+- The guard reads the tree of each commit, not the diff. A finding is therefore
+  compared against the remote side of the ref by fingerprint, not by whether the
+  pushing commits touched that line.
+- The baseline is keyed by fingerprint. A finding that moves to a different file
+  is a different fingerprint and will block again; surviving a line move inside
+  the same file is what the fingerprint guarantees.
+- At most 50 commits per push are scanned; a larger push is refused. There is no
+  configuration option for this limit.
+- The guard uses the public registries for package and vulnerability checks, so a
+  push is blocked as incomplete when the network or a registry is unavailable.
+  That is deliberate, but it means an offline machine cannot push.
+- The guard is a client-side gate only. `git push --no-verify` skips it, a
+  developer can edit or delete the hook, and the baseline file can be edited by
+  hand. The GitHub Action is the gate that does not depend on the pusher.
+- The GitHub Action was not run on GitHub-hosted runners in this task.

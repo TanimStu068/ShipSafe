@@ -6,7 +6,7 @@ ShipSafe is a web application and command-line scanner for code produced with AI
 
 ShipSafe never executes scanned code, never installs packages from a scanned project, and never lets an optional AI model decide the verdict.
 
-> **Current status:** the web application, CLI, GitHub Action example, four scanners, comparison workflow, English and Bangla explainer, and responsive React interface are implemented. The backend suite, frontend build, Semgrep rule tests, and browser journeys have been exercised. Known limitations are listed in [Known limitations](#known-limitations).
+> **Current status:** the web application, CLI, pre-push guard, GitHub Action example, four scanners, comparison workflow, English and Bangla explainer, and responsive React interface are implemented. The backend suite, frontend build, Semgrep rule tests, and browser journeys have been exercised. Known limitations are listed in [Known limitations](#known-limitations).
 
 ## Contents
 
@@ -24,6 +24,7 @@ ShipSafe never executes scanned code, never installs packages from a scanned pro
 - [Configuration](#configuration)
 - [Demo app](#demo-app)
 - [Command line](#command-line)
+- [Pre-push guard](#pre-push-guard)
 - [GitHub Action](#github-action)
 - [API](#api)
 - [Data model](#data-model)
@@ -238,6 +239,7 @@ ShipSafe/
 │   │   ├── db.py                    SQLite storage and migration
 │   │   ├── progress.py              Bounded progress-job store
 │   │   ├── cli.py                   `shipsafe scan` command
+│   │   ├── guard.py                 `shipsafe guard` pre-push hook
 │   │   ├── scanners/                Four scanner implementations
 │   │   └── rules/                   ShipSafe Semgrep rules
 │   ├── tests/                       Backend, CLI, workflow, and rule tests
@@ -372,6 +374,81 @@ The report is one JSON document on stdout. Operational messages go to stderr, so
 A critical or high finding outranks an incomplete scan. This prevents a failed scanner from hiding a finding that blocks shipping. Medium and low findings alone still exit 0; inspect the report counts.
 
 The CLI stores nothing, so its scans do not appear in web History and cannot be compared through the web comparison endpoint.
+
+## Pre-push guard
+
+`shipsafe guard install` writes a git `pre-push` hook. On every push it scans the commits being pushed — each commit's tree, read with `git archive` and the same in-memory ZIP intake the web application uses — and blocks the push when one of them holds a **new** high or critical finding. Nothing from the commits is executed, no package is installed, and no configuration or rule file from the repository is used.
+
+```bash
+cd your-repository
+shipsafe guard install
+```
+
+The hook file is created with an exclusive write, so **an existing `pre-push` hook is never overwritten**. ShipSafe refuses, prints the hook's path, and asks you to merge the guard into it by hand. Install also creates an empty `.shipsafe-baseline.json` if there is none.
+
+Each blocking finding is printed with its severity, rule, **file, line** and the **fix** from ShipSafe's own explanation table, plus the fingerprint you need to accept it:
+
+```text
+ShipSafe guard blocked this push: 1 new high or critical finding(s) in the commits being pushed.
+
+New high or critical findings:
+  high  aws-access-key-id  config.py:1
+      An AWS access key id is in the source
+      Fix: Remove the key from the repository and rotate it in the AWS console. …
+      fingerprint: 379dad33f68b0521
+```
+
+### What counts as new
+
+| Case | Result |
+|---|---|
+| Finding is listed in `.shipsafe-baseline.json` with a written reason | Accepted; never blocks |
+| Finding is already on the remote side of the ref | Not new; does not block |
+| Anything else, high or critical | **Blocks the push** |
+
+Every commit being pushed is scanned, not only the tip, so a secret added in one commit and removed in a later one still blocks — the history keeps it.
+
+### The baseline
+
+Old findings that were accepted on purpose do not block. Record one with a written reason:
+
+```bash
+shipsafe guard ignore 379dad33f68b0521 \
+  --reason "documented demo fixture, not a live key" \
+  --rule aws-access-key-id --file config.py --line 1
+```
+
+The reason is stored in `.shipsafe-baseline.json` and is **required**: an ignore without one is refused, and a baseline file that contains an entry without a reason blocks the push until it is fixed. An accepted finding is never silent.
+
+```json
+{
+  "shipsafe_baseline": 1,
+  "ignores": [
+    {
+      "fingerprint": "379dad33f68b0521",
+      "rule": "aws-access-key-id",
+      "file": "config.py",
+      "line": 1,
+      "reason": "documented demo fixture, not a live key"
+    }
+  ]
+}
+```
+
+### Scanner failure blocks by default
+
+A scan that did not finish — a scanner that failed, a file that was skipped, a commit whose tree could not be read, a malformed baseline, a push of more than 50 commits — blocks the push and says why. The guard fails closed: an unfinished scan is never read as a clean result. Any high or critical finding it did find is still printed, so a failed scanner cannot hide one.
+
+| Exit code | Meaning |
+|---:|---|
+| 0 | The push may go ahead |
+| 1 | Blocked: a new high or critical finding |
+| 2 | Blocked: the scan did not finish |
+| 3 | The command could not be run |
+
+### Bypass, and the second gate
+
+`git push --no-verify` skips this hook completely. The hook is a local convenience for the person pushing; it is not a control anyone can rely on. [The GitHub Action](#github-action) is the second gate, runs on the server side, and is not skipped by `--no-verify`.
 
 ## GitHub Action
 
@@ -541,6 +618,9 @@ The fresh-clone run exposed one documentation/demo mismatch: the generator print
 - The example GitHub Action has not run on GitHub-hosted runners.
 - The last recorded self-scan could not query npm because the registry was unreachable. It still reported real advisories for pinned `pytest==8.3.4` and browser-test dependency `fflate==0.8.2`; neither was remediated.
 - The CLI reports JSON only. It has no SARIF output or configuration file.
+- The pre-push guard scans at most 50 commits per push and refuses a larger one rather than checking it partly. Push in smaller steps.
+- The guard reads each commit's tree, so a push of many commits is scanned once per commit and can be slow on a large repository.
+- `git push --no-verify` bypasses the guard by design. The GitHub Action is the gate that cannot be skipped locally.
 
 ## Likely questions
 
