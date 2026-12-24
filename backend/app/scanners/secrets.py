@@ -133,6 +133,16 @@ def secret_values_in_line(line: str, path: str = "") -> list[str]:
     return [candidate.secret for candidate in _scan_line(line, _is_env_file(path))]
 
 
+def secret_candidates_in_line(line: str, path: str = "") -> list[SecretCandidate]:
+    """Every secret candidate on one source line, with the value still attached.
+
+    The caller is responsible for masking. This exists for the history scan,
+    which has to know whether a secret seen in an old commit is still present
+    in the code today; the value is compared and then dropped.
+    """
+    return _scan_line(line, _is_env_file(path))
+
+
 def scan_secrets(
     files: list[tuple[str, str]], coverage: ScannerCoverage | None = None
 ) -> list[Finding]:

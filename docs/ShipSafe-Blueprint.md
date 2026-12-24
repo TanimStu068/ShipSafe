@@ -121,7 +121,7 @@ checked is named in the output, never left silent.
 
 ```
 shipsafe/
-  backend/app/  main.py fetch.py models.py verdict.py ai.py fixes.py db.py cli.py add.py guard.py scanners/ rules/
+  backend/app/  main.py fetch.py models.py verdict.py ai.py fixes.py db.py cli.py add.py guard.py history.py scanners/ rules/
   backend/tests/
   frontend/src/ pages/ components/ api.ts
   scripts/make_demo.py
@@ -140,7 +140,16 @@ shipsafe/
 - Do not use configuration or rule files from the scanned project.
 - Mask secrets in the database, logs, API and screen.
 - Password on the web app and a rate limit, because the Load Balancer URL is public.
-- A leaked secret must be **changed at its provider**. Deleting it from code is not enough, since Git history keeps it. ShipSafe scans current files only.
+- A leaked secret must be **changed at its provider**. Deleting it from code is not enough, since Git history keeps it. A scan reads current files only; the optional history scan below reads commits.
+- **Deep history scan (optional).** `shipsafe scan <folder> --history` walks the
+  repository's commits, reads each tree as data, and reports every secret that
+  the current files no longer hold. It reports the commit, the file, the line
+  and the masked snippet — never the value — and tells the reader to change the
+  key at its provider. The walk is bounded by three limits: commits, bytes read
+  and elapsed time, with a per-commit archive size limit as well. When any limit
+  stops the walk, the history is reported as incomplete and the command exits 2,
+  so a cut-off history is never read as a clean one. Nothing from a commit is
+  executed and no package is installed.
 
 ## 9. Demo app
 `scripts/make_demo.py` creates a small flawed app in an ignored folder: a fake password, a fake key, SQL injection, an unsafe command and an invented package name confirmed absent from the registry. Nothing is installed. Generating it keeps fake secrets out of your repository.

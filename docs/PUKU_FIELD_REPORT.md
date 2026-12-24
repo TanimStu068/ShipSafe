@@ -1807,3 +1807,123 @@ update the README and the blueprint, log honestly here, commit and push.
   transitive advisory introduced by the upgrade is not seen.
 - The trial project, the trial database and the trial server all lived under
   `/tmp`. Nothing was written into this repository by a trial.
+
+---
+
+## Task 14 - Deep scan of git history for deleted secrets
+
+**Model:** Claude Opus 4.8
+
+**What was asked**
+Add an optional deep scan of git history for secrets that were deleted from the
+current files. Set limits on commits, size and time. Show the commit and the
+file, mask the value, and tell the reader to change the key at the provider. If
+the history is cut off, report the scan as incomplete. Then add tests, run all
+old and new tests, try the feature for real, update the README and the blueprint,
+log honestly here, commit and push.
+
+**What was built**
+- `backend/app/history.py` - the whole feature, with no dependency on the web
+  server. It lists the commits reachable from `HEAD`, reads each commit's tree
+  with `git archive` into memory, runs ShipSafe's own secrets patterns over it,
+  and reports every secret the current files no longer hold.
+- `backend/app/scanners/secrets.py` - one new function,
+  `secret_candidates_in_line`, which returns the candidates with the value still
+  attached so a value seen in history can be compared with today's files. The
+  value lives in a local set for the length of the scan and is never stored,
+  logged or returned.
+- `backend/app/cli.py` - `shipsafe scan <folder> --history` plus
+  `--history-max-commits`, `--history-max-bytes` and `--history-max-seconds`.
+  The flag is off by default, so an existing scan report is unchanged.
+- `backend/tests/test_history.py` - 28 tests over real temporary git
+  repositories.
+- `README.md` gained a "Deep history scan" section; the blueprint's secret
+  section and file list were updated.
+
+**How the rules were kept**
+- **Nothing is executed.** Each tree is read as data and examined by ShipSafe's
+  own patterns. A test commits a `setup.py` that would write a marker if it were
+  run and asserts the marker is absent.
+- **The working files are never written.** A test records every file's bytes
+  before and after a scan and asserts they are identical.
+- **The value is masked everywhere.** Findings carry commit, commit date, file,
+  line, rule, severity and a masked snippet. Two tests assert the value appears
+  nowhere in the serialised result or on the command's stdout and stderr.
+- **The reader is told to rotate.** Every finding carries the same advice:
+  change the key at its provider, because deleting it from the code is not
+  enough.
+- **Three limits, all reported.** Commits, bytes read and elapsed time, plus the
+  per-commit archive size the pre-push guard already uses. When any limit stops
+  the walk the result is `complete: false` with the reason in `notes`.
+- **A cut-off history is never clean.** The command exits 2 and the verdict
+  becomes "Scan incomplete", unless a high or critical finding already requires
+  "Do not ship".
+- **Scanned content is data.** No configuration or rule file from the repository
+  is used, and nothing read from a commit can change what the scan does.
+
+**What worked**
+- The real trial used a throwaway repository under `/tmp/histtrial`: a clean
+  first commit, a commit adding `config.py` with an AWS access key id, and a
+  commit blanking it. The history scan reported exactly one finding, on commit
+  `6c4af790c366`, file `config.py`, line 1, rule `aws-access-key-id`, with the
+  masked snippet `AWS_KEY = "[REDACTED]"` and the rotate advice. It scanned 3
+  commits, read 867 bytes, and reported `complete: true`.
+- The same trial with `--history-max-commits 1` reported `complete: false` with
+  the note that the history was cut off at 1 commit, exit code 2, verdict
+  "Scan incomplete".
+- `grep` found no occurrence of the key in the trial report or on stderr.
+- The trial repository's working tree was unchanged after both runs.
+
+**Errors**
+1. The first trial script used `set -e`, and the scan's exit code 1 - which is
+   the correct code for a high finding - stopped the script before the report
+   was read. The run was repeated without `set -e`.
+2. The new tests were first written against a helper module that does not exist
+   in this repository. They were changed to build recorded registry clients
+   inline, the same way `tests/test_cli.py` does.
+
+**Fixes**
+1. No product change; the exit code is the documented contract.
+2. No product change; the test helper was corrected.
+
+**Retries**
+- `backend/tests/test_history.py`: 2 runs. The first was a collection error
+  from the missing helper; the second reported 28 passed.
+- The full backend suite: 3 runs. Each reported 678 passed, 1 warning, in
+  33.17s, 33.19s and 34.14s, with process exit 0. Before this task the suite was
+  650. The second run followed an edit to `app/cli.py` and `app/history.py`; the
+  third was the run that matched the final working tree.
+- Semgrep rule self-test: 1 run, 15/15.
+- The real trial: 2 runs, for the reason in error 1.
+
+**Tests**
+- `tests/test_history.py` covers: a secret deleted from the current files being
+  reported; the masked snippet and the absence of the value from the serialised
+  result; the rotate advice; the commit that introduced the secret; a secret
+  still in the current files not being a history finding; one secret reported
+  once across several commits; a history with no secret; an empty repository; no
+  execution of repository content; the working files being unchanged; the
+  commit, size and time limits each stopping the walk and reporting incomplete;
+  the limits being echoed in the result; each invalid limit being refused; a
+  folder that is not a repository being incomplete; a path that is not a folder
+  being refused; the flag being off by default; the flag adding the history
+  report and the commit's short id; the value never reaching stdout or stderr;
+  a history finding making the verdict "Do not ship"; a cut-off history making
+  the command incomplete; the three limit flags being applied; and a clean
+  repository with `--history` staying at 0.
+
+**Not done, or worth knowing**
+- The scan walks the commits reachable from `HEAD` only. Secrets on other
+  branches, in tags, in reflogs, in stash entries or in dangling objects are not
+  examined.
+- The walk reads each commit's whole tree, so it is slower than an ordinary scan
+  and is bounded by the three limits rather than by a full-history guarantee. A
+  repository larger than the limits is reported incomplete, never clean.
+- This is a CLI feature. The web application scans current files only: a cloned
+  repository is shallow and is deleted when the scan ends, so there is no
+  history to re-read.
+- The trial used ShipSafe's own secrets patterns on a synthetic key. It was not
+  run against a real leaked credential, and no real credential was written
+  anywhere.
+- The trial repository lived under `/tmp`. Nothing was written into this
+  repository by a trial.

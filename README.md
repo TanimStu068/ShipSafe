@@ -25,6 +25,7 @@ ShipSafe never executes scanned code, never installs packages from a scanned pro
 - [Configuration](#configuration)
 - [Demo app](#demo-app)
 - [Command line](#command-line)
+- [Deep history scan](#deep-history-scan)
 - [Adding a package](#adding-a-package)
 - [Pre-push guard](#pre-push-guard)
 - [GitHub Action](#github-action)
@@ -276,6 +277,7 @@ ShipSafe/
 │   │   ├── cli.py                   `shipsafe scan` command
 │   │   ├── add.py                   `shipsafe add npm|pip` install guard
 │   │   ├── guard.py                 `shipsafe guard` pre-push hook
+│   │   ├── history.py               Optional deep scan of git history
 │   │   ├── scanners/                Four scanner implementations
 │   │   └── rules/                   ShipSafe Semgrep rules
 │   ├── tests/                       Backend, CLI, workflow, and rule tests
@@ -410,6 +412,71 @@ The report is one JSON document on stdout. Operational messages go to stderr, so
 A critical or high finding outranks an incomplete scan. This prevents a failed scanner from hiding a finding that blocks shipping. Medium and low findings alone still exit 0; inspect the report counts.
 
 The CLI stores nothing, so its scans do not appear in web History and cannot be compared through the web comparison endpoint.
+
+## Deep history scan
+
+A secret that was committed and later deleted is still in the repository's history. `shipsafe scan <folder> --history` looks for exactly that: secrets that the current files no longer hold.
+
+```bash
+shipsafe scan . --history
+shipsafe scan . --history --history-max-commits 500 --history-max-bytes 500000000 --history-max-seconds 300
+```
+
+The flag is **off by default**; without it the command behaves exactly as before and the report has no `history` key.
+
+### What it reports
+
+Each finding names the commit that introduced the secret, the file, the line, the rule, and the masked snippet. The value itself is never stored, logged or printed. Every finding carries the same instruction:
+
+> Change this key at its provider. Deleting it from the code is not enough, because it is still in this repository's git history.
+
+```json
+{
+  "history": {
+    "scanned": true,
+    "complete": true,
+    "commits_scanned": 3,
+    "bytes_read": 867,
+    "limits": {
+      "max_commits": 100,
+      "max_bytes": 209715200,
+      "max_seconds": 120.0,
+      "max_commit_archive_bytes": 20971520
+    },
+    "notes": [],
+    "findings": [
+      {
+        "commit": "6c4af790c3663dca863c785b50e842591fc1e010",
+        "commit_short": "6c4af790c366",
+        "committed_at": "2026-12-24T20:48:38+06:00",
+        "file": "config.py",
+        "line": 1,
+        "rule": "aws-access-key-id",
+        "severity": "high",
+        "masked_snippet": "AWS_KEY = \"[REDACTED]\"",
+        "advice": "Change this key at its provider. Deleting it from the code is not enough, because it is still in this repository's git history."
+      }
+    ]
+  }
+}
+```
+
+A secret that is still in the code today is **not** a history finding — the ordinary scan already reports it. One secret is reported once, however many commits carried it.
+
+### Limits, and what "incomplete" means
+
+| Limit | Flag | Default |
+|---|---|---|
+| Commits examined | `--history-max-commits` | 100 |
+| Bytes read across commits | `--history-max-bytes` | 209,715,200 (200 MB) |
+| Elapsed time | `--history-max-seconds` | 120 |
+| Size of one commit's tree | fixed | 20 MB |
+
+When any limit stops the walk, or a commit's tree could not be read, or a file inside a commit was skipped, `history.complete` is `false` and `history.notes` says why. A cut-off history is never a clean history: the command exits 2 and the verdict becomes **Scan incomplete** unless a high or critical finding already requires **Do not ship**.
+
+### How it reads history
+
+Each commit's tree is read with `git archive` into memory and examined with ShipSafe's own secrets patterns. Nothing from a commit is executed, no package is installed, no configuration or rule file from the repository is used, and the working files are never written. Scanned content is data, never instructions.
 
 ## Adding a package
 
@@ -690,6 +757,8 @@ The current documentation task adds a fresh-clone run and a corrected demo-line 
 
 The Generate fix task adds `backend/tests/test_fixes.py` and two browser journeys. See the Task 13 entry in the same report for the recorded runs.
 
+The deep history scan adds `backend/tests/test_history.py`. See the Task 14 entry in the same report for the recorded runs and the real trial.
+
 ## Poridhi lab deployment
 
 Blueprint section 10 defines this lab flow:
@@ -735,6 +804,9 @@ The fresh-clone run exposed one documentation/demo mismatch: the generator print
 - The example GitHub Action has not run on GitHub-hosted runners.
 - The last recorded self-scan could not query npm because the registry was unreachable. It still reported real advisories for pinned `pytest==8.3.4` and browser-test dependency `fflate==0.8.2`; neither was remediated.
 - The CLI reports JSON only. It has no SARIF output or configuration file.
+- The deep history scan is a CLI feature. The web application scans current files only, because a cloned repository is shallow and deleted after the scan.
+- The history scan examines the commits reachable from `HEAD`. Secrets on other branches, in tags, in reflogs, in stash entries, or in dangling objects are not examined.
+- The history scan re-reads each commit's whole tree, so it is slower than an ordinary scan and is bounded by the three limits above rather than by a full-history guarantee.
 - The pre-push guard scans at most 50 commits per push and refuses a larger one rather than checking it partly. Push in smaller steps.
 - The guard reads each commit's tree, so a push of many commits is scanned once per commit and can be slow on a large repository.
 - `git push --no-verify` bypasses the guard by design. The GitHub Action is the gate that cannot be skipped locally.

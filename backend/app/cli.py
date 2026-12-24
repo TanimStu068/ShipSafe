@@ -39,6 +39,13 @@ from typing import Any
 from .config import VERSION
 from .fetch import IntakeError, load_from_folder
 from .guard import GuardError, add_ignore, install_hook
+from .history import (
+    DEFAULT_MAX_BYTES,
+    DEFAULT_MAX_COMMITS,
+    DEFAULT_MAX_SECONDS,
+    HistoryError,
+    scan_history,
+)
 from .models import (
     SEVERITY_RANK,
     Finding,
@@ -144,11 +151,18 @@ def scan_folder(
     npm: NpmRegistry | None = None,
     pypi: PyPiRegistry | None = None,
     osv: OsvClient | None = None,
+    history: bool = False,
+    history_max_commits: int = DEFAULT_MAX_COMMITS,
+    history_max_bytes: int = DEFAULT_MAX_BYTES,
+    history_max_seconds: float = DEFAULT_MAX_SECONDS,
 ) -> tuple[dict[str, Any], int]:
     """Scan a folder and return its report and exit code.
 
     The registry clients can be supplied so a test can answer from recorded
     responses. Left alone, the real public registries are used.
+
+    ``history`` adds an optional deep scan of the folder's git history for
+    secrets that were deleted from the current files. It is off by default.
     """
     try:
         tree = load_from_folder(folder)
@@ -170,6 +184,49 @@ def scan_folder(
         notes=result.notes,
         verdict=verdict,
         exit_code=code,
+    )
+    if not history:
+        return report, code
+
+    try:
+        history_scan = scan_history(
+            folder,
+            max_commits=history_max_commits,
+            max_bytes=history_max_bytes,
+            max_seconds=history_max_seconds,
+        )
+    except HistoryError as error:
+        history_scan = None
+        report["history"] = {
+            "scanned": False,
+            "complete": False,
+            "commits_scanned": 0,
+            "bytes_read": 0,
+            "limits": {},
+            "notes": [str(error)],
+            "findings": [],
+        }
+        # A high or critical finding outranks an incomplete result, so the
+        # code only moves up to "incomplete" when nothing already blocks.
+        if code != EXIT_HIGH_FINDINGS:
+            code = EXIT_INCOMPLETE
+        report["exit_code"] = code
+        return report, code
+
+    report["history"] = history_scan.as_dict()
+    history_findings = report["history"]["findings"]
+    if any(item["severity"] in ("critical", "high") for item in history_findings):
+        code = EXIT_HIGH_FINDINGS
+    elif not history_scan.complete and code == EXIT_NO_HIGH_FINDINGS:
+        # A history that was cut off is never a complete result.
+        code = EXIT_INCOMPLETE
+    report["exit_code"] = code
+    report["verdict"] = (
+        Verdict.DO_NOT_SHIP.value
+        if code == EXIT_HIGH_FINDINGS
+        else Verdict.INCOMPLETE.value
+        if code == EXIT_INCOMPLETE
+        else report["verdict"]
     )
     return report, code
 
@@ -234,6 +291,35 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="PATH",
         default=None,
         help="also write the JSON report to this file",
+    )
+    scan.add_argument(
+        "--history",
+        action="store_true",
+        help=(
+            "also scan the folder's git history for secrets that were deleted "
+            "from the current files (off by default)"
+        ),
+    )
+    scan.add_argument(
+        "--history-max-commits",
+        type=int,
+        default=DEFAULT_MAX_COMMITS,
+        metavar="N",
+        help=f"how many commits to examine (default {DEFAULT_MAX_COMMITS})",
+    )
+    scan.add_argument(
+        "--history-max-bytes",
+        type=int,
+        default=DEFAULT_MAX_BYTES,
+        metavar="BYTES",
+        help=f"stop after reading this many bytes (default {DEFAULT_MAX_BYTES})",
+    )
+    scan.add_argument(
+        "--history-max-seconds",
+        type=float,
+        default=DEFAULT_MAX_SECONDS,
+        metavar="SECONDS",
+        help=f"stop after this much time (default {DEFAULT_MAX_SECONDS:g})",
     )
 
     guard = commands.add_parser(
@@ -353,7 +439,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     if arguments.command != "scan":  # pragma: no cover - argparse requires a command
         parser.error("the only commands are scan, guard and add")
 
-    report, code = scan_folder(arguments.folder)
+    report, code = scan_folder(
+        arguments.folder,
+        history=arguments.history,
+        history_max_commits=arguments.history_max_commits,
+        history_max_bytes=arguments.history_max_bytes,
+        history_max_seconds=arguments.history_max_seconds,
+    )
     _emit(report, arguments.output)
 
     if code == EXIT_HIGH_FINDINGS:
