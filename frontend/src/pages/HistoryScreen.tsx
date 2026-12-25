@@ -170,7 +170,7 @@ export function HistoryScreen({
                     </Button>
                   ) : (
                     <span className="text-sm text-[#9FB0CC]">
-                      Uploaded code is deleted after its scan, so upload the ZIP again to
+                      An uploaded ZIP cannot be fetched again, so upload it again to
                       compare.
                     </span>
                   )}

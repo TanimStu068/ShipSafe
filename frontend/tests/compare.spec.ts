@@ -204,7 +204,7 @@ test.describe("Compare and Rescan", () => {
     await scanZip(page, riskyZip());
     await expect(
       page.getByText(
-        "Uploaded code is deleted after its scan, so upload the ZIP again to compare.",
+        "An uploaded ZIP cannot be fetched again, so upload it again to compare.",
       ),
     ).toBeVisible();
     // No button that could only fail.

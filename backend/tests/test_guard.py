@@ -166,6 +166,55 @@ def test_an_ignore_is_written_with_its_reason(tmp_path: Path) -> None:
     assert document["ignores"][0]["reason"] == "test fixture, not a real key"
 
 
+def test_a_symlinked_baseline_is_never_read_or_written(tmp_path: Path) -> None:
+    repository = make_repository(tmp_path)
+    outside = tmp_path / "outside.json"
+    outside.write_text(json.dumps({"shipsafe_baseline": 1, "ignores": []}))
+    original = outside.read_bytes()
+    (repository / BASELINE_FILENAME).symlink_to(outside)
+
+    with pytest.raises(GuardError) as raised:
+        load_baseline(repository)
+    assert "symbolic link" in str(raised.value)
+
+    with pytest.raises(GuardError):
+        add_ignore(repository, "deadbeefdeadbeef", "accepted on purpose")
+
+    assert outside.read_bytes() == original
+    assert (repository / BASELINE_FILENAME).is_symlink()
+
+
+def test_a_symlinked_baseline_stops_the_hook_install(tmp_path: Path) -> None:
+    repository = make_repository(tmp_path)
+    outside = tmp_path / "outside.json"
+    outside.write_text("{}")
+    (repository / BASELINE_FILENAME).symlink_to(outside)
+    with pytest.raises(GuardError) as raised:
+        install_hook(repository)
+    assert "symbolic link" in str(raised.value)
+    assert outside.read_text() == "{}"
+
+
+def test_a_baseline_write_keeps_the_existing_mode(tmp_path: Path) -> None:
+    repository = make_repository(tmp_path)
+    path = add_ignore(repository, "abc123", "test fixture, not a real key")
+    path.chmod(0o600)
+    add_ignore(repository, "def456", "second fixture, not a real key")
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert not list(repository.glob(".*shipsafe-tmp"))
+
+
+def test_hooks_kept_outside_the_repository_are_refused(tmp_path: Path) -> None:
+    repository = make_repository(tmp_path)
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    git(repository, "config", "core.hooksPath", str(outside))
+    with pytest.raises(GuardError) as raised:
+        install_hook(repository)
+    assert "outside the repository" in str(raised.value)
+    assert not (outside / "pre-push").exists()
+
+
 # --- reading what git is pushing -------------------------------------------
 
 

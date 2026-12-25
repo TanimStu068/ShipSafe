@@ -83,16 +83,21 @@ If a credential was exposed, remind the audience that removing it from the curre
 2. Open the comparison with the first scan.
 3. Show the four buckets: Fixed, Remaining, New, and Not confirmed fixed.
 
-For the corrected demo copy recorded during verification, the comparison showed:
+For the fix-and-reupload loop recorded during the fresh-clone verification, one
+`python-subprocess-shell-true` finding in `app/report.py` was fixed and the
+fixed ZIP was uploaded and scanned again. The comparison showed:
 
 | Bucket | Count |
 |---|---:|
-| Fixed | 10 |
-| Remaining | 6 |
+| Fixed | 1 |
+| Remaining | 15 |
 | New | 0 |
 | Not confirmed fixed | 0 |
 
-Explain that the six remaining findings were the published advisories for the retained pinned dependency. The exact advisory count can change as OSV data changes.
+Explain that the remaining findings are the other planted flaws and the
+published advisories for the retained pinned dependency. The exact advisory
+count can change as OSV data changes, and the counts above are one recorded
+run, not a fixed result.
 
 Say:
 
@@ -114,7 +119,7 @@ Close:
 - If npm, PyPI, or OSV cannot be reached, the affected scanner is marked failed and the result is **Scan incomplete** unless a high finding already requires **Do not ship**.
 - If Semgrep is missing, the risky-code scanner fails and the scan is incomplete.
 - If two scans are already running, a third progress request is refused with HTTP 429.
-- If a ZIP cannot be rescanned, say that its source was deleted after scanning. Compare two ZIP scans instead.
+- If a ZIP cannot be rescanned, say that an uploaded ZIP cannot be fetched again. Compare two ZIP scans instead.
 - If the copy button cannot access the clipboard, select the prompt text manually. The UI supports the plain-HTTP fallback used by the lab.
 
 ## Do not claim

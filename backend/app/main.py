@@ -407,9 +407,9 @@ def create_app() -> FastAPI:
     def rescan(scan_id: str, request: Request) -> dict[str, object]:
         """Scan the same public repository again.
 
-        Only a GitHub scan can be repeated: uploaded code is deleted when its
-        scan ends, so a ZIP has to be uploaded again. The URL is rebuilt from
-        the stored source, never from the request.
+        Only a GitHub scan can be repeated: an uploaded ZIP cannot be fetched
+        again, so it has to be uploaded again. The URL is rebuilt from the
+        stored source, never from the request.
         """
         require_login(request, load_settings(), sessions)
         tree = _tree_for_rescan(store, scan_id)

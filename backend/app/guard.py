@@ -143,7 +143,27 @@ def hooks_directory(repository: Path) -> Path:
     if not raw:
         raise GuardError("git did not report where it keeps this repository's hooks.")
     candidate = Path(raw)
-    return candidate if candidate.is_absolute() else repository / candidate
+    directory = candidate if candidate.is_absolute() else repository / candidate
+    # The repository's own configuration chooses this path, so it is checked
+    # before anything is written: the hook must land inside this repository or
+    # inside the git directory it shares with its worktrees.
+    common = run_git(repository, "rev-parse", "--git-common-dir")
+    allowed = [repository.resolve()]
+    if common.returncode == 0:
+        common_raw = common.stdout.decode("utf-8", errors="replace").strip()
+        if common_raw:
+            common_path = Path(common_raw)
+            if not common_path.is_absolute():
+                common_path = repository / common_path
+            allowed.append(common_path.resolve())
+    resolved = directory.resolve()
+    if not any(resolved.is_relative_to(root) for root in allowed):
+        raise GuardError(
+            "This repository's git configuration keeps its hooks outside the "
+            "repository, so ShipSafe will not write a hook there. Unset "
+            "core.hooksPath, or install the hook by hand."
+        )
+    return directory
 
 
 # --- the hook ---------------------------------------------------------------
@@ -182,6 +202,12 @@ def install_hook(
     package_parent: str | None = None,
 ) -> InstallResult:
     """Write the pre-push hook. An existing hook is never replaced."""
+    baseline_path = repository / BASELINE_FILENAME
+    if baseline_path.is_symlink():
+        raise GuardError(
+            f"{BASELINE_FILENAME} is a symbolic link, so ShipSafe will not write "
+            "through it. Remove the link and run `shipsafe guard install` again."
+        )
     directory = hooks_directory(repository)
     hook = directory / HOOK_NAME
     if hook.exists() or hook.is_symlink():
@@ -209,7 +235,6 @@ def install_hook(
         raise GuardError(f"{hook} could not be written: {error.strerror}.") from error
     hook.chmod(hook.stat().st_mode | 0o111)
 
-    baseline_path = repository / BASELINE_FILENAME
     created = False
     if not baseline_path.exists():
         write_baseline(baseline_path, [])
@@ -273,6 +298,10 @@ def parse_baseline(document: Any) -> Baseline:
 def load_baseline(repository: Path) -> Baseline:
     """Read ``.shipsafe-baseline.json``. A missing file is an empty baseline."""
     path = repository / BASELINE_FILENAME
+    if path.is_symlink():
+        # A link would let a file outside the repository decide which findings
+        # are accepted, so it is refused rather than followed.
+        raise _baseline_error("the file is a symbolic link, so ShipSafe will not read it.")
     if not path.exists():
         return Baseline()
     try:
@@ -287,8 +316,42 @@ def load_baseline(repository: Path) -> Baseline:
 
 
 def write_baseline(path: Path, entries: Sequence[dict[str, Any]]) -> None:
+    """Write the baseline through a fresh file, never through a link.
+
+    ShipSafe's own file is replaced by moving a new file into place, so a link
+    planted at this name can never receive the text.
+    """
+    if path.is_symlink():
+        raise GuardError(
+            f"{path.name} is a symbolic link, so ShipSafe will not write through it. "
+            "Remove the link and run the command again."
+        )
     document = {"shipsafe_baseline": BASELINE_VERSION, "ignores": list(entries)}
-    path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    text = json.dumps(document, indent=2) + "\n"
+    mode = 0o644
+    if path.is_file():
+        mode = path.stat().st_mode & 0o777
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.shipsafe-tmp")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        descriptor = os.open(temporary, flags, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temporary, mode)
+        if path.is_symlink():
+            raise GuardError(
+                f"{path.name} became a symbolic link, so ShipSafe will not write it."
+            )
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            if not temporary.is_symlink():
+                temporary.unlink()
+        except OSError:
+            pass
+        raise
 
 
 def add_ignore(

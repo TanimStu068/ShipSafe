@@ -2978,3 +2978,122 @@ and push.
   command for the reader to run.
 - The Poridhi Load Balancer step remains undone: this machine has no `wt0`
   interface.
+## Task 22 - Fresh-clone acceptance and security verification of the whole product
+
+**Ask**
+
+From a fresh clone, test scan, Fix with AI, apply, undo, ZIP download and rescan
+using the demo app, and test with no API key. Check that the fix agent cannot
+edit files outside the project and that no secrets appear in logs, responses or
+AI requests. Fix only what breaks the demo or risks security or user files, list
+the rest as known limitations, update the README and demo script to match what
+works, record it here, then commit and push. Prompt 23 (MCP) is skipped, so no
+claim about it may remain.
+
+**What was run**
+
+Two fresh clones were made at `517c9a2`, `origin/main` and the local branch
+were level. `./scripts/setup.sh` completed in the second clone, the frontend
+built, and `shipsafe --help` worked. The verification servers below all ran the
+fresh clone or this workspace; every stand-in model was a local
+OpenAI-compatible script that records each request body.
+
+**What worked**
+
+- **No key.** Demo scan 201, `demo:planted-flaws`, **Do not ship**, 10 high and
+  6 medium. Explanation 200 with `source: "builtin"`. `Fix with AI` 409 with the
+  no-model message. `Generate fix` 200 with a rejected no-model result.
+- **With a scripted model.** A ZIP scan returned 201, **Do not ship**, and
+  `Fix with AI` reached `passed_rescan`. The patch download was 200,
+  `text/x-diff`; the fixed ZIP was 200, `application/zip`,
+  `filename="shipsafe-fixed-report.py.zip"`. The fixed ZIP had the same file
+  list as the upload, six entries byte-identical and only `app/report.py`
+  changed. The same id returned 200 again; an unknown id returned 404.
+- **GitHub.** `https://github.com/octocat/Hello-World` returned 201, **No known
+  issues found**; a rescan returned a new scan id; the comparison returned 200
+  with all four buckets empty.
+- **Browser journeys.** 120 passed against a keyed server and 120 passed
+  against a no-key server, across `phone-360` and `desktop`, covering login,
+  intake, progress, report, finding detail, Bangla and English explanations,
+  Generate fix, Fix with AI, patch, fixed ZIP, Apply fix, prompt copy, history,
+  comparison, rescan, errors and retries, reload, logout, injection handling and
+  the free-tier notice.
+- **Authentication and headers.** Unauthenticated scan, history, agent, patch
+  and ZIP routes all returned 401. Five wrong passwords returned 401 and the
+  sixth 429; a correct password while blocked also returned 429. Responses
+  carried `nosniff`, `DENY`, `no-referrer`, a strict CSP and `no-store`.
+- **URL and ZIP intake.** Non-HTTPS, non-GitHub, metadata-host,
+  credential-bearing, port-bearing and non-repository URLs were all refused
+  with 400. A ZIP with traversal entries, an absolute path and a symlink read
+  only `app/report.py`, reported **Scan incomplete**, and created no file
+  outside the project.
+- **Fix agent boundaries.** Reads of `/etc/passwd` and traversal paths were
+  refused; edits to unrelated files and outside paths were refused and used all
+  three attempts; `.env` was off limits; a secret finding was refused before any
+  model call. The scanned folder was byte-identical afterwards and no outside
+  file was created.
+- **Secrets.** Across 52 recorded surfaces - scan responses, stored records,
+  history, every agent, explanation and fix response, and the recorded model
+  requests - there were **no** planted secret occurrences. Server log and
+  database were clean too.
+
+**Errors found and fixed**
+
+1. **Symlinked temporary file in the local apply path.** A planted
+   `app/report.py.shipsafe-tmp` link made `shipsafe fix` write patched content
+   to a file outside the project. `backend/app/apply.py` now rejects symlinked
+   state folders, records, targets, backup and undo paths, uses an unguessable
+   UUID sibling with exclusive no-follow creation, flushes and `fsync`s,
+   replaces atomically, preserves the file mode, refuses an unsafe undo, and
+   removes a backup it just created when the replacement fails.
+2. **Symlinked `.shipsafe`.** Scan state, backups and undo records were written
+   outside the project through a planted `.shipsafe` link. The state folder is
+   now refused when it is a link or resolves outside the project, and the scan
+   reports that it could not record a snapshot.
+3. **Symlinked `.shipsafe-baseline.json` in the guard.** `shipsafe guard
+   ignore` reported success and overwrote a file outside the project with
+   baseline JSON. `backend/app/guard.py` now refuses a symlinked baseline on
+   read, on write and on hook install, writes the file through an exclusive
+   temporary sibling and an atomic replace, and keeps the existing mode. A
+   `core.hooksPath` that points outside the repository is refused as well.
+4. **Inaccurate retention wording.** The interface and the stored demo note
+   said uploaded or demo code is deleted when its scan ends. That is not what
+   happens: the tree is held in memory for a bounded time. The Report and
+   History screens, the stored demo note and the related README and demo-script
+   lines now say that an uploaded ZIP or a demo scan cannot be fetched again.
+5. **Two browser tests were wrong, not the product.** The demo-wording
+   assertion and the ZIP-rescan assertion still expected the old text, and the
+   clipboard test read the prompt before the explanation arrived. All three
+   now read the current behaviour.
+
+**Proofs after the fixes**
+
+- The planted `app/report.py.shipsafe-tmp` link no longer received patched
+  content; the outside file kept its original bytes and the project target was
+  patched.
+- A `.shipsafe` symlink made snapshot recording fail and `fix` refuse; the
+  outside folder and the project file were unchanged.
+- A normal `scan`, `fix` and `undo` round trip changed only `app/report.py`,
+  restored the exact original bytes and left no backup or temporary file.
+- Against a symlinked baseline, `guard ignore` and `guard install` both exited
+  3, the outside file kept its original bytes, and no hook was written.
+
+**Tests**
+
+- `cd backend && ../.venv/bin/python -m pytest -q`: **882 passed, 1 warning**,
+  process exit status 0.
+- `cd frontend && npm run build`: clean, process exit status 0.
+- Browser suites: 120 passed keyed and 120 passed with no key.
+
+**Not done, or worth knowing**
+
+- **No successful run against Google's real endpoint has been observed.** The
+  model answers above came from a scripted OpenAI-compatible stand-in.
+- The **ten-minute expiry was exercised through the stores with a shortened
+  expiry**, not by waiting ten minutes of wall clock.
+- **The Poridhi Load Balancer deployment remains undone.**
+- `shipsafe fix` applies one file per patch and `shipsafe undo` restores only
+  the most recent fix.
+- A ZIP scan cannot be rescanned; a fix-and-reupload loop is the way to compare.
+- The web application still never writes into a scanned project. "Apply fix" is
+  a command for the reader to run.

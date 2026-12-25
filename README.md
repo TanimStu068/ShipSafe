@@ -343,7 +343,7 @@ ShipSafe's core constraints are:
 - scanned code is data, never instructions;
 - scanned project configuration and rule files are ignored;
 - only ShipSafe's Semgrep rules run;
-- source is deleted after scanning;
+- scanned source is held in memory for a bounded time and never written to the host filesystem;
 - every detected secret on a reported line is masked in every snippet for that line;
 - a failed scanner or skipped file cannot produce **No known issues found**;
 - the interface does not claim complete coverage;
@@ -496,7 +496,7 @@ The Home screen has a **Try a vulnerable app** button. Pressing it needs no URL,
 1. The server runs ShipSafe's own `scripts/make_demo.py` in a temporary folder. The script only writes text files.
 2. The generated files are read as data with the same limits as any other scan.
 3. The four scanners run over that tree and the result is stored like any other scan.
-4. The temporary folder is deleted before the request answers — on success, on a read failure, and on a generator failure.
+4. The temporary folder on disk is deleted before the request answers — on success, on a read failure, and on a generator failure. The tree that was read is held in memory only, for the same short time as an uploaded ZIP.
 
 The report opens with a note that the findings are **planted flaws**, every finding row is marked **Planted flaw**, and the lists are titled "Planted flaws to look at first" and "All other planted flaws", so a reader never mistakes the demo for a problem in their own code.
 
@@ -506,7 +506,7 @@ What never happens:
 - the only command run is ShipSafe's own generator, passed as an argument list with **no shell**, with a fixed environment and a timeout;
 - nothing from the generated app reaches the command line or the error message.
 
-Because the app is deleted when the scan ends, a demo scan cannot be rescanned; the Report screen says so and points back to the button.
+The generated files on disk are gone when the request answers, and the copy ShipSafe read cannot be fetched again, so a demo scan cannot be rescanned; the Report screen says so and points back to the button.
 
 `POST /api/scans/demo` is the endpoint behind the button. It requires a session and returns the stored scan report.
 
@@ -1059,7 +1059,7 @@ The fresh-clone run exposed one documentation/demo mismatch: the generator print
 - The example GitHub Action has not run on GitHub-hosted runners.
 - The last recorded self-scan could not query npm because the registry was unreachable. It still reported real advisories for pinned `pytest==8.3.4` and browser-test dependency `fflate==0.8.2`; neither was remediated.
 - The CLI writes JSON and one self-contained HTML report. It has no SARIF output or configuration file.
-- The deep history scan is a CLI feature. The web application scans current files only, because a cloned repository is shallow and deleted after the scan.
+- The deep history scan is a CLI feature. The web application scans current files only, because a cloned repository is shallow and its temporary directory is removed when the scan ends.
 - The history scan examines the commits reachable from `HEAD`. Secrets on other branches, in tags, in reflogs, in stash entries, or in dangling objects are not examined.
 - The history scan re-reads each commit's whole tree, so it is slower than an ordinary scan and is bounded by the three limits above rather than by a full-history guarantee.
 - The pre-push guard scans at most 50 commits per push and refuses a larger one rather than checking it partly. Push in smaller steps.
@@ -1089,7 +1089,7 @@ For **Generate fix**, the model's line is only a candidate: ShipSafe parses it, 
 
 ### Where does scanned code go?
 
-GitHub source is cloned into a temporary directory, read, and deleted after scanning. ZIP entries are read in memory and are not extracted to the host filesystem. Only masked snippets, coverage, and report metadata are stored. The optional explainer receives a stored finding with its masked snippet; it does not receive the source tree.
+GitHub source is cloned into a temporary directory, read, and that directory is removed when the scan ends. ZIP entries are read in memory and are never extracted to the host filesystem. The tree ShipSafe read is held in memory for a bounded time so a fix can be offered and rescanned, and an entry is dropped when that time passes. Only masked snippets, coverage, and report metadata are stored. The optional explainer receives a stored finding with its masked snippet; it does not receive the source tree.
 
 ### Why does a package that is not found matter?
 

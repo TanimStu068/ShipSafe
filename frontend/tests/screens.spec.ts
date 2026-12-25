@@ -59,7 +59,7 @@ test.describe("ShipSafe screens", () => {
     // The same phrase appears in the stored note, so the line is matched exactly.
     await expect(
       page.getByText(
-        "Scanned ShipSafe's own demo app, generated for this run and then deleted.",
+        "Scanned ShipSafe's own demo app, generated for this run and kept in memory only.",
         { exact: true },
       ),
     ).toBeVisible();
@@ -583,11 +583,12 @@ test.describe("ShipSafe screens", () => {
 
     await scanAndOpenReport(page, riskyZip());
     await page.getByRole("button", { name: /Open finding/ }).first().click();
-    const prompt = await page.locator("pre code").nth(1).innerText();
-
     await page.getByRole("button", { name: "Copy prompt" }).click();
     await expect(page.getByText("The prompt is on your clipboard.")).toBeVisible();
 
+    // Read the prompt after the copy, so a suggestion that arrives with the
+    // explanation is part of the text that was copied.
+    const prompt = await page.locator("pre code").nth(1).innerText();
     const copied = await page.evaluate(() => navigator.clipboard.readText());
     expect(copied).toBe(prompt);
   });

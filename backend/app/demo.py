@@ -37,8 +37,9 @@ MAKE_DEMO_SCRIPT = REPO_DIR / "scripts" / "make_demo.py"
 DEMO_SOURCE = "demo:planted-flaws"
 
 PLANTED_NOTE = (
-    "This scan is of ShipSafe's own demo app, generated for this run. Every "
-    "finding here is a flaw planted on purpose, not a problem in your code."
+    "This scan is of ShipSafe's own demo app, generated for this run and kept "
+    "in memory only. Every finding here is a flaw planted on purpose, not a "
+    "problem in your code."
 )
 
 GENERATOR_TIMEOUT_SECONDS = 30

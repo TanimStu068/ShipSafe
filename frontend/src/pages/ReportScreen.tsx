@@ -119,8 +119,8 @@ export function ReportScreen({
 /**
  * Rescan and Compare, next to the existing actions.
  *
- * An uploaded ZIP cannot be rescanned: its files are deleted when the scan
- * ends, so the screen says so instead of offering a button that would fail.
+ * An uploaded ZIP cannot be rescanned: there is nothing to fetch again, so the
+ * screen says so instead of offering a button that would fail.
  */
 function ActionsPanel({
   report,
@@ -158,12 +158,12 @@ function ActionsPanel({
           <Button onClick={() => onRescan(report.id)}>Rescan</Button>
         ) : planted ? (
           <p className="text-[#9FB0CC]">
-            The demo app is deleted after its scan. Press “Try a vulnerable app”
+            A demo scan cannot be rescanned. Press “Try a vulnerable app”
             on Home to generate a fresh one.
           </p>
         ) : (
           <p className="text-[#9FB0CC]">
-            Uploaded code is deleted after its scan, so upload the ZIP again to compare.
+            An uploaded ZIP cannot be fetched again, so upload it again to compare.
           </p>
         )}
         <Button variant="quiet" onClick={() => void openPicker()}>
@@ -245,7 +245,7 @@ function VerdictPanel({ report }: { report: ScanReport }) {
       <p className="text-sm text-[#9FB0CC]">
         Scanned{" "}
         {planted
-          ? "ShipSafe's own demo app, generated for this run and then deleted"
+          ? "ShipSafe's own demo app, generated for this run and kept in memory only"
           : report.source === "zip"
             ? "an uploaded ZIP"
             : report.source}

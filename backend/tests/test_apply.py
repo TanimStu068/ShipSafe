@@ -8,6 +8,7 @@ nothing reaches the network.
 from __future__ import annotations
 
 import json
+import stat
 from pathlib import Path
 
 import pytest
@@ -189,3 +190,87 @@ def test_undo_restores_the_most_recent_change(tmp_path: Path) -> None:
 def test_undo_with_nothing_to_undo_is_refused(tmp_path: Path) -> None:
     with pytest.raises(ApplyError, match="nothing to undo"):
         undo(project(tmp_path))
+
+
+def test_apply_leaves_no_temporary_file_in_the_folder(tmp_path: Path) -> None:
+    root = project(tmp_path)
+    scan(root)
+    apply_patch(root, PATCH)
+    assert not any(item.name.endswith(".shipsafe-tmp") for item in (root / "app").iterdir())
+
+
+def test_apply_keeps_the_mode_of_the_file_it_replaces(tmp_path: Path) -> None:
+    root = project(tmp_path)
+    scan(root)
+    target = root / "app" / "report.py"
+    target.chmod(0o640)
+    apply_patch(root, PATCH)
+    assert stat.S_IMODE(target.stat().st_mode) == 0o640
+
+
+def test_apply_does_not_write_through_a_planted_temporary_symlink(tmp_path: Path) -> None:
+    """A link planted beside the target must never receive the patched text."""
+    root = project(tmp_path)
+    outside = tmp_path / "outside.txt"
+    outside.write_text("do not lose me\n", encoding="utf-8")
+    (root / "app" / "report.py.shipsafe-tmp").symlink_to(outside)
+    scan(root)
+
+    apply_patch(root, PATCH)
+
+    assert (root / "app" / "report.py").read_text(encoding="utf-8") == NEW
+    assert not (root / "app" / "report.py").is_symlink()
+    assert outside.read_text(encoding="utf-8") == "do not lose me\n"
+
+
+def test_undo_does_not_write_through_a_planted_symlink(tmp_path: Path) -> None:
+    root = project(tmp_path)
+    scan(root)
+    apply_patch(root, PATCH)
+    outside = tmp_path / "outside.txt"
+    outside.write_text("do not lose me\n", encoding="utf-8")
+    (root / "app" / "report.py").unlink()
+    (root / "app" / "report.py").symlink_to(outside)
+
+    with pytest.raises(ApplyError):
+        undo(root)
+
+    assert outside.read_text(encoding="utf-8") == "do not lose me\n"
+
+
+def test_a_state_folder_that_is_a_symbolic_link_is_never_written_through(
+    tmp_path: Path,
+) -> None:
+    """A `.shipsafe` link must not make scan, fix or undo write outside the folder."""
+    root = project(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "notes.txt").write_text("do not lose me\n", encoding="utf-8")
+    (root / STATE_DIR).symlink_to(outside)
+    tree = SourceTree(
+        source="folder:x", files=[SourceFile(path="app/report.py", text=OLD)]
+    )
+
+    with pytest.raises(OSError):
+        write_snapshot(root, tree)
+    with pytest.raises(ApplyError, match="symbolic link"):
+        apply_patch(root, PATCH)
+    with pytest.raises(ApplyError, match="symbolic link"):
+        undo(root)
+
+    assert sorted(item.name for item in outside.iterdir()) == ["notes.txt"]
+    assert (root / "app" / "report.py").read_text(encoding="utf-8") == OLD
+
+
+def test_a_scan_record_that_is_a_symbolic_link_is_not_read(tmp_path: Path) -> None:
+    root = project(tmp_path)
+    scan(root)
+    outside = tmp_path / "outside.json"
+    outside.write_text(json.dumps({"files": {"app/report.py": digest(OLD)}}), encoding="utf-8")
+    record = root / STATE_DIR / "last-scan.json"
+    record.unlink()
+    record.symlink_to(outside)
+
+    assert read_snapshot(root) is None
+    with pytest.raises(ApplyError, match="no scan on record"):
+        apply_patch(root, PATCH)

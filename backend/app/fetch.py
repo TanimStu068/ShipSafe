@@ -8,8 +8,9 @@ Rules from blueprint section 8:
 - Do not use configuration or rule files from the scanned project.
 
 The ZIP is read in memory and never written to disk. The clone goes to a
-temporary directory that is deleted before this function returns, so uploaded
-code does not outlive the scan.
+temporary directory that is removed before this function returns. The tree
+that was read is returned to the caller, which holds it in memory for a
+bounded time so a fix can be offered and rescanned.
 """
 
 from __future__ import annotations
