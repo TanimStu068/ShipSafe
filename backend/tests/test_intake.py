@@ -202,7 +202,12 @@ def test_ignored_directories_are_not_read() -> None:
     assert tree.skipped_files == 0
 
 
-def test_binary_file_is_skipped() -> None:
+def test_binary_file_is_not_read_but_does_not_make_the_scan_incomplete() -> None:
+    """No scanner reads binary content, so counting it as skipped was wrong.
+
+    Counting it made every repository with an image "Scan incomplete", which
+    hid the scans that really did not finish.
+    """
     data = build_zip_with_raw_entries(
         [
             (zipfile.ZipInfo("image.bin"), b"\x00\x01\x02binary"),
@@ -211,7 +216,10 @@ def test_binary_file_is_skipped() -> None:
     )
     tree = load_from_zip(data)
     assert [item.path for item in tree.files] == ["app.py"]
-    assert tree.skipped_files == 1
+    assert tree.skipped_files == 0
+    assert tree.binary_files == 1
+    assert tree.binary_paths == {"image.bin"}
+    assert any("not text" in note for note in tree.notes)
 
 
 def test_upload_larger_than_limit_is_refused() -> None:

@@ -31,6 +31,7 @@ UNCONFIRMED = "not_confirmed_fixed"
 
 REASON_SCANNER_FAILED = "scanner_failed"
 REASON_FILE_SKIPPED = "file_skipped"
+REASON_FILE_NOT_TEXT = "file_not_text"
 REASON_FILE_NOT_CHECKED = "file_not_checked"
 REASON_LOOKUP_NOT_DONE = "lookup_not_done"
 REASON_MANIFEST_NOT_READ = "manifest_not_read"
@@ -39,6 +40,7 @@ REASON_NO_COVERAGE = "no_coverage"
 REASON_TEXT = {
     REASON_SCANNER_FAILED: "The scanner did not finish in the new scan.",
     REASON_FILE_SKIPPED: "The file was skipped by the new scan.",
+    REASON_FILE_NOT_TEXT: "The file is no longer text in the new scan, so no scanner could read it.",
     REASON_FILE_NOT_CHECKED: "The file was not checked completely in the new scan.",
     REASON_LOOKUP_NOT_DONE: "The dependency was not looked up in the new scan.",
     REASON_MANIFEST_NOT_READ: "The manifest could not be read completely in the new scan.",
@@ -154,6 +156,11 @@ def _why_not_confirmed(
     # The intake refused this path, so nothing in it was read.
     if file in coverage.skipped_paths:
         return REASON_FILE_SKIPPED
+
+    # The file is still there but is no longer text, so no scanner read it. A
+    # finding that vanished because of that is not fixed.
+    if file in coverage.unreadable_paths:
+        return REASON_FILE_NOT_TEXT
 
     scanner_coverage = _scanner_coverage(coverage, scanner)
     if scanner_coverage is None:

@@ -132,12 +132,17 @@ class ScanCoverage:
     tree_paths: set[str] = field(default_factory=set)
     # Paths the intake refused, by name, so "skipped" is not read as "deleted".
     skipped_paths: set[str] = field(default_factory=set)
+    # Paths that are not text - images, archives, compiled output - so no
+    # scanner could read them. They do not make a scan incomplete, but a
+    # finding that disappears because its file became one of these is not fixed.
+    unreadable_paths: set[str] = field(default_factory=set)
     scanners: dict[str, ScannerCoverage] = field(default_factory=dict)
 
     def as_dict(self) -> dict[str, object]:
         return {
             "tree_paths": sorted(self.tree_paths),
             "skipped_paths": sorted(self.skipped_paths),
+            "unreadable_paths": sorted(self.unreadable_paths),
             "scanners": {
                 name: coverage.as_dict() for name, coverage in sorted(self.scanners.items())
             },
@@ -155,6 +160,7 @@ class ScanCoverage:
         return cls(
             tree_paths=names("tree_paths"),
             skipped_paths=names("skipped_paths"),
+            unreadable_paths=names("unreadable_paths"),
             scanners={
                 name: ScannerCoverage.from_dict(value)
                 for name, value in raw_scanners.items()

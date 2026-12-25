@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 
 from app.compare import (
     REASON_FILE_NOT_CHECKED,
+    REASON_FILE_NOT_TEXT,
     REASON_FILE_SKIPPED,
     REASON_LOOKUP_NOT_DONE,
     REASON_MANIFEST_NOT_READ,
@@ -523,24 +524,25 @@ def test_a_file_the_intake_refused_never_reports_a_fix(logged_in: TestClient) ->
     assert body["counts"]["remaining"] == 1
 
 
-def test_a_skipped_file_with_the_finding_in_it_is_not_fixed(logged_in: TestClient) -> None:
+def test_a_file_that_is_no_longer_text_is_not_fixed(logged_in: TestClient) -> None:
     key = "AKIA" + "ZXCVBNMASDFGHJKL"
     before = scan(logged_in, {"app/config.py": f'AWS_KEY = "{key}"\n'})
     assert any(item["rule"] == "aws-access-key-id" for item in before["findings"])
 
-    # The same file, now with a null byte, so the intake refuses to decode it
-    # and the secrets scanner never sees the line.
+    # The same file, now with a null byte, so no scanner can read it and the
+    # secrets scanner never sees the line. It is not a skipped text file: it is
+    # not text at all, so the scan stays complete.
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
         archive.writestr("app/config.py", 'AWS_KEY = "' + key + '"' + "\n" + "\x00\x01binary\n")
     after = upload(logged_in, buffer.getvalue()).json()
-    assert after["skipped_files"] == 1
+    assert after["skipped_files"] == 0
     assert after["findings"] == []
 
     body = logged_in.get(f"/api/scans/{after['id']}/compare/{before['id']}").json()
     assert body["counts"]["fixed"] == 0
     assert body["counts"]["not_confirmed_fixed"] == 1
-    assert body["not_confirmed_fixed"][0]["reason"] == REASON_FILE_SKIPPED
+    assert body["not_confirmed_fixed"][0]["reason"] == REASON_FILE_NOT_TEXT
 
 
 def test_the_comparison_carries_no_secret(logged_in: TestClient) -> None:

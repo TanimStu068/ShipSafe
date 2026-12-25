@@ -37,7 +37,7 @@ from .config import (
     MAX_FILES,
     MAX_TOTAL_SOURCE_BYTES,
 )
-from .fetch import SourceFile, SourceTree
+from .fetch import BINARY_PROBE_BYTES, SourceFile, SourceTree
 
 GIT_TIMEOUT_SECONDS = 60
 
@@ -83,6 +83,32 @@ def run_git(
         raise TreeReadError("git is not installed, so the tree cannot be read.") from error
     except subprocess.TimeoutExpired as error:
         raise TreeReadError("git took too long to answer, so the tree cannot be read.") from error
+
+
+def _head(repository: Path, identifier: str, limit: int) -> bytes:
+    """The first ``limit`` bytes of a blob, without reading the whole object.
+
+    An oversized blob can be gigabytes, so only enough of it is read to decide
+    whether it is text.
+    """
+    try:
+        process = subprocess.Popen(
+            ["git", "cat-file", "blob", identifier],
+            cwd=str(repository),
+            env=git_environment(),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+    except FileNotFoundError as error:
+        raise TreeReadError("git is not installed, so the tree cannot be read.") from error
+    try:
+        assert process.stdout is not None
+        data = process.stdout.read(limit)
+    finally:
+        process.stdout.close() if process.stdout else None
+        process.kill()
+        process.wait(timeout=GIT_TIMEOUT_SECONDS)
+    return data
 
 
 def _safe_path(raw: bytes) -> str | None:
@@ -210,8 +236,11 @@ def _contents(repository: Path, object_ids: list[str]) -> dict[str, bytes]:
 def read_commit_tree(repository: Path, commit: str, source: str = "") -> SourceTree:
     """The text files of one commit, with the same limits as every other intake.
 
-    A symbolic link, a submodule and an unreadable or binary file are counted as
-    skipped, so a caller can never read a partly examined tree as a clean one.
+    A symbolic link, a submodule, an unsafe path and an oversized text file are
+    counted as skipped, so a caller can never read a partly examined tree as a
+    clean one. Files that are not text at all are counted separately: no
+    scanner could read them, so they are reported but do not make the scan
+    incomplete.
     """
     tree = SourceTree(source=source or f"commit:{commit[:12]}")
     entries = _entries(repository, commit)
@@ -254,9 +283,16 @@ def read_commit_tree(repository: Path, commit: str, source: str = "") -> SourceT
     for relative, identifier in wanted:
         size = sizes[identifier]
         if size > MAX_FILE_BYTES:
-            tree.skipped_files += 1
-            tree.skipped_paths.add(relative)
-            _add_note(tree, "Skipped a file that is too large.")
+            # A large image or archive is not text, so no scanner could read it
+            # anyway. Only a large text file is a real gap in the scan.
+            probe = _head(repository, identifier, BINARY_PROBE_BYTES)
+            if _decode(probe) is None:
+                tree.binary_files += 1
+                tree.binary_paths.add(relative)
+            else:
+                tree.skipped_files += 1
+                tree.skipped_paths.add(relative)
+                _add_note(tree, "Skipped a file that is too large.")
             continue
         total_bytes += size
         if total_bytes > MAX_TOTAL_SOURCE_BYTES:
@@ -270,10 +306,16 @@ def read_commit_tree(repository: Path, commit: str, source: str = "") -> SourceT
     for relative, identifier in readable:
         text = _decode(contents[identifier])
         if text is None:
-            tree.skipped_files += 1
-            tree.skipped_paths.add(relative)
+            tree.binary_files += 1
+            tree.binary_paths.add(relative)
             continue
         tree.files.append(SourceFile(path=relative, text=text))
+    if tree.binary_files:
+        _add_note(
+            tree,
+            f"{tree.binary_files} file(s) are not text - images, archives or "
+            "compiled output - so no scanner could read them.",
+        )
     return tree
 
 

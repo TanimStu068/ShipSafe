@@ -1,4 +1,5 @@
-"""Safe code intake: a GitHub clone or an uploaded ZIP becomes a list of text files.
+"""Safe code intake: a GitHub clone, a GitHub ZIP or an uploaded ZIP becomes a
+list of text files.
 
 Rules from blueprint section 8:
 - Never run scanned code and never install its packages.
@@ -11,35 +12,100 @@ The ZIP is read in memory and never written to disk. The clone goes to a
 temporary directory that is removed before this function returns. The tree
 that was read is returned to the caller, which holds it in memory for a
 bounded time so a fix can be offered and rescanned.
+
+Two kinds of "not read" are kept apart, because they mean different things:
+
+- **skipped** - an entry ShipSafe should have read and could not: a file above
+  the size limit that is text, a symbolic link, an unsafe path, an encrypted
+  entry, an unreadable entry. A scan with any of these is incomplete.
+- **not text** - an image, an archive, compiled output. No ShipSafe scanner
+  reads binary content, so these are reported but never make a scan
+  incomplete. Counting them made almost every real repository "Scan
+  incomplete" and hid the cases that really were unfinished.
 """
 
 from __future__ import annotations
 
+import http.client
 import io
 import os
 import re
 import shutil
+import signal
+import ssl
 import stat
 import subprocess
 import tempfile
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from .config import (
-    CLONE_TIMEOUT_SECONDS,
     IGNORED_DIR_NAMES,
     MAX_FILE_BYTES,
     MAX_FILES,
     MAX_TOTAL_SOURCE_BYTES,
     MAX_UPLOAD_BYTES,
+    PROBE_TIMEOUT_SECONDS,
+    ZIP_DOWNLOAD_HOSTS,
+    ZIP_DOWNLOAD_MAX_BYTES,
+    clone_timeout_seconds,
 )
 
 OWNER_OR_REPO = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
 ALLOWED_HOSTS = frozenset({"github.com", "www.github.com"})
 ZIP_MAGIC = b"PK\x03\x04"
+
+# How much of a file is read to decide whether it is text. A NUL byte in the
+# first few kilobytes is the same test git and diff use.
+BINARY_PROBE_BYTES = 8000
+
+# The stages intake reports, so the Progress screen can show real steps.
+STAGE_CONNECT = "connect"
+STAGE_FETCH = "fetch"
+STAGE_READ = "read"
+
+# How the code was fetched, so the fetch stage can be worded correctly.
+FETCH_CLONE = "clone"
+FETCH_ZIP = "zip"
+
+StageCallback = Callable[[str, str, str], None]
+
+NOT_FOUND_MESSAGE = (
+    "That repository does not exist or is not public. Check the URL, or upload a ZIP instead."
+)
+NETWORK_MESSAGE = (
+    "ShipSafe could not reach GitHub. Check the connection and try again, "
+    "or upload a ZIP instead."
+)
+TIMEOUT_MESSAGE = "Cloning the repository took too long."
+
+# git's own wording, matched only to choose ShipSafe's message. None of it is
+# ever shown to a client.
+_NOT_FOUND_MARKERS = (
+    "repository not found",
+    "could not read username",
+    "could not read password",
+    "authentication failed",
+    "terminal prompts disabled",
+    "no such repository",
+)
+_NETWORK_MARKERS = (
+    "could not resolve host",
+    "connection refused",
+    "connection reset",
+    "failed to connect",
+    "network is unreachable",
+    "temporary failure in name resolution",
+    "timed out",
+    "timeout",
+    "transfer closed",
+    "operation timed out",
+    "ssl",
+    "proxy",
+)
 
 
 class IntakeError(Exception):
@@ -49,6 +115,10 @@ class IntakeError(Exception):
         super().__init__(message)
         self.reason = reason
         self.message = message
+
+
+class _CommandTimeout(Exception):
+    """A git command ran past its limit and was killed."""
 
 
 def remove_tree(path: str | Path) -> bool:
@@ -87,12 +157,28 @@ class SourceFile:
 class SourceTree:
     source: str
     files: list[SourceFile] = field(default_factory=list)
+    # Entries ShipSafe should have read and could not. Any of these makes the
+    # scan incomplete.
     skipped_files: int = 0
     notes: list[str] = field(default_factory=list)
     # The names of the entries that were refused. A comparison needs the names,
     # not just the count: a finding in a file that was skipped must not be
     # reported as fixed.
     skipped_paths: set[str] = field(default_factory=set)
+    # Entries that are not text at all, so no scanner could read them. Reported
+    # for honesty, but they do not make the scan incomplete.
+    binary_files: int = 0
+    binary_paths: set[str] = field(default_factory=set)
+
+
+def _announce(on_stage: StageCallback | None, key: str, state: str, detail: str = "") -> None:
+    """Report a stage. Progress must never be able to break an intake."""
+    if on_stage is None:
+        return
+    try:
+        on_stage(key, state, detail)
+    except Exception:  # pragma: no cover - progress must never break intake
+        pass
 
 
 def parse_github_url(url: str) -> str:
@@ -136,36 +222,178 @@ def _is_safe_segment(segment: str) -> bool:
     return OWNER_OR_REPO.match(segment) is not None
 
 
-def load_from_github(url: str) -> SourceTree:
-    """Shallow-clone a public GitHub repository and read its text files."""
+def load_from_github(url: str, on_stage: StageCallback | None = None) -> SourceTree:
+    """Fetch a public GitHub repository and read its text files.
+
+    A shallow clone is tried first. When the clone is too slow or the network
+    fails, GitHub's own ZIP of the default branch is downloaded instead and
+    read with exactly the same safety checks as an uploaded ZIP. A repository
+    that does not exist or is not public is reported as such and no fallback
+    is attempted.
+    """
     slug = parse_github_url(url)
     clone_url = f"https://github.com/{slug}.git"
     workdir = tempfile.mkdtemp(prefix="shipsafe-clone-")
     try:
-        _clone(clone_url, Path(workdir) / "repo")
-        tree = _read_directory(Path(workdir) / "repo", source=f"github:{slug}")
+        _announce(on_stage, STAGE_CONNECT, "running")
+        reachable = _probe(clone_url, workdir)
+        _announce(on_stage, STAGE_CONNECT, "done")
+
+        destination = Path(workdir) / "repo"
+        mode = FETCH_ZIP
+        if reachable:
+            _announce(on_stage, STAGE_FETCH, "running", FETCH_CLONE)
+            try:
+                _clone(clone_url, destination, workdir)
+            except IntakeError as error:
+                if error.reason not in {"clone_timeout", "network_failed"}:
+                    raise
+                # Slow or unreachable: fall back to GitHub's ZIP.
+                mode = FETCH_ZIP
+            else:
+                _announce(on_stage, STAGE_FETCH, "done", FETCH_CLONE)
+                return _read_directory(
+                    destination, source=f"github:{slug}", on_stage=on_stage
+                )
+
+        _announce(on_stage, STAGE_FETCH, "running", FETCH_ZIP)
+        data = _download_zip(slug)
+        _announce(on_stage, STAGE_FETCH, "done", FETCH_ZIP)
+        tree = load_from_zip(
+            data,
+            source=f"github:{slug}",
+            on_stage=on_stage,
+            strip_wrapper=True,
+        )
+        _add_note(
+            tree,
+            "GitHub's ZIP download was used because cloning was slow or the "
+            "network failed.",
+        )
         return tree
     finally:
         remove_tree(workdir)
 
 
-def _clone(clone_url: str, destination: Path) -> None:
-    """Run git with a hardened environment.
-
-    The URL is rebuilt from validated parts, so nothing the client typed
-    reaches the command line. Only the https protocol is allowed, hooks are
-    disabled, submodules are not fetched and the clone is shallow.
-    """
-    env = {
+def _git_environment(home: str) -> dict[str, str]:
+    """A hardened environment: no prompts, no user configuration, no LFS."""
+    return {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-        "HOME": str(destination.parent),
+        "HOME": home,
         "LANG": "C",
+        # Git must never stop and wait for a password.
         "GIT_TERMINAL_PROMPT": "0",
         "GIT_ASKPASS": "/bin/true",
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_ALLOW_PROTOCOL": "https",
+        # Large-file objects are never downloaded: a repository must not be
+        # able to make ShipSafe pull gigabytes through a filter.
+        "GIT_LFS_SKIP_SMUDGE": "1",
+        "GIT_OPTIONAL_LOCKS": "0",
     }
+
+
+def _run_command(
+    command: list[str], environment: dict[str, str], cwd: str, timeout: int
+) -> tuple[int, str]:
+    """Run one git command, killing its whole process group on timeout.
+
+    ``git`` starts helper processes. Killing only the parent would leave them
+    running after a failed clone, so the command runs in its own process group
+    and the group is killed.
+    """
+    try:
+        process = subprocess.Popen(
+            command,
+            env=environment,
+            cwd=cwd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+        )
+    except FileNotFoundError as error:
+        raise IntakeError("git_missing", "git is not installed on the server.") from error
+    try:
+        _, stderr = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired as error:
+        _kill_group(process)
+        raise _CommandTimeout from error
+    return process.returncode, stderr.decode("utf-8", "replace")
+
+
+def _kill_group(process: subprocess.Popen[bytes]) -> None:
+    try:
+        os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):  # pragma: no cover
+        process.kill()
+    try:
+        process.communicate(timeout=10)
+    except (subprocess.TimeoutExpired, ValueError):  # pragma: no cover
+        pass
+
+
+def _classify(stderr: str) -> str:
+    """``"not_found"``, ``"network"`` or ``"failed"`` from git's own wording."""
+    lowered = stderr.lower()
+    if any(marker in lowered for marker in _NOT_FOUND_MARKERS):
+        return "not_found"
+    # git quotes the URL in between: "repository 'https://…' not found".
+    if "not found" in lowered and ("repository" in lowered or "repo" in lowered):
+        return "not_found"
+    if any(marker in lowered for marker in _NETWORK_MARKERS):
+        return "network"
+    return "failed"
+
+
+def _probe(clone_url: str, workdir: str) -> bool:
+    """True when the repository can be reached, False when the network failed.
+
+    A repository that does not exist or is not public raises, so the reader
+    gets a clear message instead of a clone error.
+    """
+    command = [
+        "git",
+        "-c",
+        "protocol.allow=never",
+        "-c",
+        "protocol.https.allow=always",
+        "-c",
+        "http.followRedirects=false",
+        "ls-remote",
+        "--exit-code",
+        "--heads",
+        "--",
+        clone_url,
+    ]
+    try:
+        code, stderr = _run_command(
+            command, _git_environment(workdir), workdir, PROBE_TIMEOUT_SECONDS
+        )
+    except _CommandTimeout as error:
+        # A probe that times out means the network is slow, not that the
+        # repository is missing. The ZIP fallback is tried instead.
+        return False
+    if code in (0, 2):
+        # 2 means "reachable, but no branch matched", which is an empty
+        # repository rather than a missing one.
+        return True
+    reason = _classify(stderr)
+    if reason == "not_found":
+        raise IntakeError("repo_not_found", NOT_FOUND_MESSAGE)
+    if reason == "network":
+        return False
+    raise IntakeError("clone_failed", NOT_FOUND_MESSAGE)
+
+
+def _clone(clone_url: str, destination: Path, workdir: str) -> None:
+    """Run a hardened, shallow clone.
+
+    The URL is rebuilt from validated parts, so nothing the client typed
+    reaches the command line. Only the https protocol is allowed, hooks are
+    disabled, submodules and tags are not fetched, history is one commit deep
+    and large-file objects are not downloaded.
+    """
     command = [
         "git",
         "-c",
@@ -176,6 +404,10 @@ def _clone(clone_url: str, destination: Path) -> None:
         "core.hooksPath=" + os.devnull,
         "-c",
         "http.followRedirects=false",
+        # A repository's .gitattributes must not be able to make the clone
+        # fail or pull large-file objects.
+        "-c",
+        "filter.lfs.required=false",
         "clone",
         "--depth",
         "1",
@@ -187,29 +419,66 @@ def _clone(clone_url: str, destination: Path) -> None:
         str(destination),
     ]
     try:
-        completed = subprocess.run(
-            command,
-            env=env,
-            cwd=str(destination.parent),
-            capture_output=True,
-            timeout=CLONE_TIMEOUT_SECONDS,
-            check=False,
+        code, stderr = _run_command(
+            command, _git_environment(workdir), workdir, clone_timeout_seconds()
         )
-    except subprocess.TimeoutExpired as error:
-        raise IntakeError(
-            "clone_timeout", "Cloning the repository took too long."
-        ) from error
-    except FileNotFoundError as error:
-        raise IntakeError("git_missing", "git is not installed on the server.") from error
-    if completed.returncode != 0:
-        # git's stderr can quote remote content, so it is not shown to the client.
-        raise IntakeError(
-            "clone_failed",
-            "Could not clone that repository. Check that it exists and is public.",
-        )
+    except _CommandTimeout as error:
+        raise IntakeError("clone_timeout", TIMEOUT_MESSAGE) from error
+    if code != 0:
+        reason = _classify(stderr)
+        if reason == "not_found":
+            raise IntakeError("repo_not_found", NOT_FOUND_MESSAGE)
+        raise IntakeError("network_failed", NETWORK_MESSAGE)
 
 
-def load_from_folder(path: str | Path) -> SourceTree:
+def _download_zip(slug: str) -> bytes:
+    """Download GitHub's ZIP of the default branch.
+
+    The host is fixed and the path is rebuilt from the validated owner/repo
+    pair, so nothing the client typed chooses where the download comes from.
+    The response is capped, and it is read with exactly the same checks as an
+    uploaded ZIP.
+    """
+    host = "codeload.github.com"
+    if host not in ZIP_DOWNLOAD_HOSTS:  # pragma: no cover - fixed constant
+        raise IntakeError("network_failed", NETWORK_MESSAGE)
+    path = f"/{slug}/zip/HEAD"
+    connection: http.client.HTTPSConnection | None = None
+    try:
+        connection = http.client.HTTPSConnection(
+            host, timeout=clone_timeout_seconds(), context=ssl.create_default_context()
+        )
+        connection.request(
+            "GET", path, headers={"User-Agent": "ShipSafe", "Accept": "application/zip"}
+        )
+        response = connection.getresponse()
+        if response.status == 404:
+            raise IntakeError("repo_not_found", NOT_FOUND_MESSAGE)
+        if response.status != 200:
+            raise IntakeError("network_failed", NETWORK_MESSAGE)
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = response.read(64 * 1024)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > ZIP_DOWNLOAD_MAX_BYTES:
+                raise IntakeError(
+                    "too_large", "The ZIP of that repository is larger than the limit."
+                )
+            chunks.append(chunk)
+        return b"".join(chunks)
+    except IntakeError:
+        raise
+    except (OSError, http.client.HTTPException, ssl.SSLError) as error:
+        raise IntakeError("network_failed", NETWORK_MESSAGE) from error
+    finally:
+        if connection is not None:
+            connection.close()
+
+
+def load_from_folder(path: str | Path, on_stage: StageCallback | None = None) -> SourceTree:
     """Read a folder on this machine, with the same limits as a clone.
 
     The walk never follows a symbolic link, never opens an ignored folder and
@@ -221,11 +490,22 @@ def load_from_folder(path: str | Path) -> SourceTree:
         raise IntakeError("not_found", "That folder does not exist.")
     if not root.is_dir():
         raise IntakeError("not_a_folder", "That path is not a folder.")
-    return _read_directory(root.resolve(), source=f"folder:{root}")
+    return _read_directory(root.resolve(), source=f"folder:{root}", on_stage=on_stage)
 
 
-def load_from_zip(data: bytes) -> SourceTree:
-    """Read an uploaded ZIP in memory without extracting it."""
+def load_from_zip(
+    data: bytes,
+    source: str = "zip",
+    on_stage: StageCallback | None = None,
+    strip_wrapper: bool = False,
+) -> SourceTree:
+    """Read an uploaded ZIP in memory without extracting it.
+
+    ``strip_wrapper`` removes the single top-level folder GitHub puts in its
+    own ZIP downloads. It is off for an upload, because a reader's own ``app/``
+    folder is part of their project and must not be renamed away.
+    """
+    _announce(on_stage, STAGE_READ, "running")
     if len(data) > MAX_UPLOAD_BYTES:
         raise IntakeError("too_large", "That upload is larger than the limit.")
     if not data.startswith(ZIP_MAGIC):
@@ -243,10 +523,14 @@ def load_from_zip(data: bytes) -> SourceTree:
         if declared_total > MAX_TOTAL_SOURCE_BYTES:
             raise IntakeError("too_large", "The files in that ZIP are too large.")
 
-        tree = SourceTree(source="zip")
+        prefix = _common_root(infos) if strip_wrapper else ""
+        tree = SourceTree(source=source)
         total_bytes = 0
         for info in infos:
-            relative = _safe_zip_name(info.filename)
+            name = info.filename
+            if prefix:
+                name = name[len(prefix) :]
+            relative = _safe_zip_name(name)
             if relative is None:
                 tree.skipped_files += 1
                 tree.skipped_paths.add(info.filename)
@@ -273,20 +557,42 @@ def load_from_zip(data: bytes) -> SourceTree:
                 _add_note(tree, "Skipped an entry that could not be read.")
                 continue
             if len(raw) > MAX_FILE_BYTES:
-                tree.skipped_files += 1
-                tree.skipped_paths.add(relative)
-                _add_note(tree, "Skipped a file that is too large.")
+                if _looks_binary(raw[:BINARY_PROBE_BYTES]):
+                    tree.binary_files += 1
+                    tree.binary_paths.add(relative)
+                else:
+                    tree.skipped_files += 1
+                    tree.skipped_paths.add(relative)
+                    _add_note(tree, "Skipped a file that is too large.")
                 continue
             total_bytes += len(raw)
             if total_bytes > MAX_TOTAL_SOURCE_BYTES:
                 raise IntakeError("too_large", "The files in that ZIP are too large.")
             text = _decode(raw)
             if text is None:
-                tree.skipped_files += 1
-                tree.skipped_paths.add(relative)
+                tree.binary_files += 1
+                tree.binary_paths.add(relative)
                 continue
             tree.files.append(SourceFile(path=relative, text=text))
+        _finish(tree, on_stage)
         return tree
+
+
+def _common_root(infos: list[zipfile.ZipInfo]) -> str:
+    """The single top-level folder GitHub wraps its ZIP in, or ``""``.
+
+    Only a prefix every entry shares is removed, and only when every entry
+    lives below it, so a path can never be changed into a different one.
+    """
+    if not infos:
+        return ""
+    names = [info.filename for info in infos]
+    firsts = {name.split("/", 1)[0] for name in names}
+    if len(firsts) != 1:
+        return ""
+    if any("/" not in name for name in names):
+        return ""
+    return f"{firsts.pop()}/"
 
 
 def _safe_zip_name(name: str) -> str | None:
@@ -313,8 +619,11 @@ def _in_ignored_dir(relative_path: str) -> bool:
     return any(part in IGNORED_DIR_NAMES for part in parts[:-1])
 
 
-def _read_directory(root: Path, source: str) -> SourceTree:
+def _read_directory(
+    root: Path, source: str, on_stage: StageCallback | None = None
+) -> SourceTree:
     """Walk a cloned directory, skipping links, ignored folders and big files."""
+    _announce(on_stage, STAGE_READ, "running")
     tree = SourceTree(source=source)
     total_bytes = 0
     for path in _walk(root, tree):
@@ -330,9 +639,20 @@ def _read_directory(root: Path, source: str) -> SourceTree:
             tree.skipped_paths.add(relative)
             continue
         if size > MAX_FILE_BYTES:
-            tree.skipped_files += 1
-            tree.skipped_paths.add(relative)
-            _add_note(tree, "Skipped a file that is too large.")
+            try:
+                with path.open("rb") as handle:
+                    head = handle.read(BINARY_PROBE_BYTES)
+            except OSError:
+                tree.skipped_files += 1
+                tree.skipped_paths.add(relative)
+                continue
+            if _looks_binary(head):
+                tree.binary_files += 1
+                tree.binary_paths.add(relative)
+            else:
+                tree.skipped_files += 1
+                tree.skipped_paths.add(relative)
+                _add_note(tree, "Skipped a file that is too large.")
             continue
         total_bytes += size
         if total_bytes > MAX_TOTAL_SOURCE_BYTES:
@@ -345,11 +665,23 @@ def _read_directory(root: Path, source: str) -> SourceTree:
             continue
         text = _decode(raw)
         if text is None:
-            tree.skipped_files += 1
-            tree.skipped_paths.add(relative)
+            tree.binary_files += 1
+            tree.binary_paths.add(relative)
             continue
         tree.files.append(SourceFile(path=relative, text=text))
+    _finish(tree, on_stage)
     return tree
+
+
+def _finish(tree: SourceTree, on_stage: StageCallback | None) -> None:
+    """Add the note about non-text files and report the real file count."""
+    if tree.binary_files:
+        _add_note(
+            tree,
+            f"{tree.binary_files} file(s) are not text - images, archives or "
+            "compiled output - so no scanner could read them.",
+        )
+    _announce(on_stage, STAGE_READ, "done", str(len(tree.files)))
 
 
 def _walk(root: Path, tree: SourceTree) -> Iterator[Path]:
@@ -381,6 +713,11 @@ def _walk(root: Path, tree: SourceTree) -> Iterator[Path]:
                 stack.append(entry)
             elif entry.is_file():
                 yield entry
+
+
+def _looks_binary(head: bytes) -> bool:
+    """True when the first bytes of a file show it is not text."""
+    return b"\x00" in head
 
 
 def _decode(raw: bytes) -> str | None:

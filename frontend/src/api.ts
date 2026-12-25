@@ -12,7 +12,30 @@ export type Severity = "critical" | "high" | "medium" | "low";
 
 export type ScannerName = "secrets" | "packages" | "vulnerabilities" | "risky_code";
 
+/** A scanner's state in a stored report. */
 export type ScannerState = "ok" | "failed" | "not_run";
+
+/** A scanner's state while a scan is running. */
+export type JobState = "waiting" | "running" | "finished" | "incomplete" | "failed";
+
+/** A step of the scan, reported by the server as it happens. */
+export type StageKey =
+  | "connect"
+  | "fetch"
+  | "read"
+  | "secrets"
+  | "packages"
+  | "vulnerabilities"
+  | "risky_code"
+  | "report";
+
+export type StageState = "waiting" | "running" | "done" | "failed";
+
+export type Stage = {
+  state: StageState;
+  /** Real detail from the server, such as the file count. Never invented. */
+  detail: string;
+};
 
 export type Finding = {
   id: string;
@@ -70,8 +93,6 @@ export type History = {
   scans: HistoryEntry[];
   most_common_problems: CommonProblem[];
 };
-
-export type JobState = "waiting" | "running" | "ok" | "failed";
 
 export type Language = "en" | "bn";
 
@@ -193,8 +214,12 @@ export type ScanJob = {
   job_id: string;
   status: "running" | "done" | "failed";
   scanners: Record<ScannerName, JobState>;
+  /** Every step of the scan, in order, as the server reports it. */
+  stages: Record<StageKey, Stage>;
   scan_id: string | null;
   detail: string | null;
+  /** ShipSafe's own reason code for a failure. Never text from the scanned code. */
+  reason: string | null;
 };
 
 export class ApiError extends Error {

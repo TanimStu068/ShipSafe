@@ -782,6 +782,8 @@ def _copy_tree(tree: SourceTree, path: str, text: str) -> SourceTree:
         skipped_files=tree.skipped_files,
         notes=list(tree.notes),
         skipped_paths=set(tree.skipped_paths),
+        binary_files=tree.binary_files,
+        binary_paths=set(tree.binary_paths),
     )
 
 

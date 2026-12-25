@@ -55,11 +55,12 @@ Important interpretation rules:
 - “Very new” and “similar name” are low-severity warnings, not proof of malicious intent.
 - The vulnerability scanner queries OSV only for exact version pins. It does not guess which version a range will resolve to.
 - A scanner failure or skipped file makes the result incomplete unless a critical or high finding already requires **Do not ship**.
+- A file that is not text — an image, an archive, compiled output — is reported but never makes a scan incomplete: no ShipSafe scanner reads binary content. Counting it as skipped made almost every real repository **Scan incomplete**.
 
 ## Product walkthrough
 
 1. **Find** — enter a public `https://github.com/<owner>/<repo>` URL, upload a ZIP, or press **Try a vulnerable app** to scan ShipSafe's own planted demo.
-2. **Follow** — watch the four scanner states update on the Progress screen.
+2. **Follow** — watch each real step on the Progress screen as the server reports it: connecting, cloning or downloading, reading files with the real file count, the four scanners, and the report. A finished step shows a tick, a running step a spinner, and a failed step red.
 3. **Understand** — read the traffic light, the severity counts, the "Fix these first" list, and every other finding below it.
 4. **Explain** — open a finding for its masked source line, the fixed story, why it matters, and how to fix it.
 5. **Act** — press **Fix with AI** to let the small agent try the repair on a copy, press **Generate fix** for a one-line reviewed patch, or copy the “Fix with Puku” prompt into a coding agent.
@@ -155,16 +156,38 @@ sequenceDiagram
   API-->>Client: Scan report
 ```
 
-For the Progress screen, the same work runs in a worker thread. The job store retains scanner states and the final scan ID; it does not retain scanned source.
+For the Progress screen, the same work runs in a worker thread. The job is created before anything is fetched, so the screen has something to follow from the first moment and never sits at a "starting" message. The job store retains stage states, scanner states and the final scan ID; it does not retain scanned source.
+
+### The Progress screen
+
+![The Progress screen during a scan](docs/screenshots/02-progress.png)
+
+Each step is sent by the code doing the work, when it starts and when it ends. Nothing on this screen is timed, delayed or invented:
+
+1. Connecting to repository
+2. Cloning repository — or **Downloading ZIP** when the fallback is used, or **Extracting your ZIP** for an upload
+3. Reading files, with the real file count
+4. Checking for leaked secrets
+5. Checking packages
+6. Looking up known vulnerabilities
+7. Analyzing risky code
+8. Preparing your report
+
+A finished step shows a tick, a running step a spinner, and a failed step red. The bar is the share of steps that have actually finished. A shield with a sweeping radar line moves only while a scan is running, stops when the scan ends or fails, and stays still for a reader who asked for reduced motion. The animation is CSS and SVG only, with no added library, and the layout holds at 360 px.
+
+Scanner states are **waiting**, **running**, **finished**, **incomplete** and **failed**, each with an icon and a word. **Finished** means the scanner ran to the end. It never means no problems were found: the report is what says what was found.
 
 ### Intake boundaries
 
 - Only `https://github.com/<owner>/<repo>` is accepted for clones.
 - Credentials, ports, queries, fragments, traversal, localhost addresses, IP hosts, look-alike hosts, and non-HTTPS schemes are refused.
-- Git runs with HTTPS-only transport, hooks disabled, and submodules disabled.
+- The clone is depth 1, a single branch, with no tags, no submodules and no large-file downloads. The optional history scan keeps its own behaviour.
+- Git runs with HTTPS-only transport, hooks disabled, `GIT_TERMINAL_PROMPT=0` so it never waits for a password, and a fixed environment. A command that runs past its limit is killed with its whole process group.
+- If cloning is too slow or the network fails, GitHub's own ZIP of the default branch is downloaded instead and read with the same checks as an upload. A repository that is missing or not public is reported as such and no fallback is attempted.
 - ZIP entries are read in memory and are never extracted to the host filesystem.
-- Unsafe paths, symbolic links, encrypted entries, binary files, oversized files, and ignored directories are skipped and recorded.
-- Current limits are 20 MB upload, 50 MB total source, 1 MB per file, 5,000 files, 60 seconds for cloning, and 60 seconds for the network scanners.
+- Unsafe paths, symbolic links, encrypted entries and oversized text files are skipped and recorded, and make the scan incomplete. Files that are not text are recorded separately and do not.
+- Current limits are 20 MB upload, 50 MB total source, 1 MB per file, 5,000 files, and 60 seconds for the network scanners.
+- The clone timeout defaults to 120 seconds and is set with `SHIPSAFE_CLONE_TIMEOUT_SECONDS`, clamped to between 10 and 900 seconds.
 
 ## How the verdict is decided
 
@@ -477,6 +500,7 @@ A fresh clone was exercised with exactly these dependency and build stages. The 
 | `APP_PORT` | No | `8080` | Server port |
 | `SHIPSAFE_DB` | No | `backend/shipsafe.db` | SQLite database path |
 | `SEMGREP_BIN` | No | environment lookup | Explicit Semgrep executable |
+| `SHIPSAFE_CLONE_TIMEOUT_SECONDS` | No | `120` | How long a clone may take before the GitHub ZIP fallback is used; clamped to 10–900 |
 | `AI_BASE_URL` | No | empty | OpenAI-compatible API base URL |
 | `AI_API_KEY` | No | empty | Model API key |
 | `AI_MODEL` | No | empty | Model name |
@@ -891,7 +915,7 @@ All routes except health and login require the session cookie.
 | `POST` | `/api/scans` | Scan a GitHub URL or ZIP and wait for the result |
 | `POST` | `/api/scans/demo` | Generate ShipSafe's demo app, scan it, delete it, return the report |
 | `POST` | `/api/scans/progress` | Start a background scan |
-| `GET` | `/api/scans/progress/{job_id}` | Read scanner progress |
+| `GET` | `/api/scans/progress/{job_id}` | Read the stage and scanner progress of a scan |
 | `GET` | `/api/scans/{scan_id}` | Read one scan report |
 | `POST` | `/api/scans/{scan_id}/rescan` | Repeat a stored GitHub scan |
 | `POST` | `/api/scans/{scan_id}/rescan/progress` | Repeat a GitHub scan in the background |

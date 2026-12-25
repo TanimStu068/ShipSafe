@@ -100,68 +100,61 @@ def test_clone_command_never_runs_project_code(monkeypatch: pytest.MonkeyPatch) 
     """The clone must be a plain git clone with hooks and submodules off."""
     captured: dict[str, object] = {}
 
-    class Completed:
-        returncode = 0
-        stdout = b""
-        stderr = b""
+    def fake_run(command, environment, cwd, timeout):
+        captured.setdefault("commands", []).append(command)
+        captured["env"] = environment
+        return 0, ""
 
-    def fake_run(command, **kwargs):
-        captured["command"] = command
-        captured["env"] = kwargs.get("env", {})
-        return Completed()
-
-    monkeypatch.setattr("app.fetch.subprocess.run", fake_run)
+    monkeypatch.setattr("app.fetch._run_command", fake_run)
     monkeypatch.setattr("app.fetch._read_directory", lambda *a, **k: None)
 
     load_from_github("https://github.com/owner/repo")
 
-    command = captured["command"]
-    assert isinstance(command, list)
-    assert command[0] == "git"
-    assert "clone" in command
-    assert "--no-recurse-submodules" in command
-    assert "--depth" in command
-    assert "https://github.com/owner/repo.git" in command
+    clone = [command for command in captured["commands"] if "clone" in command][0]
+    assert isinstance(clone, list)
+    assert clone[0] == "git"
+    assert "--no-recurse-submodules" in clone
+    assert "--single-branch" in clone
+    assert "--no-tags" in clone
+    assert clone[clone.index("--depth") + 1] == "1"
+    assert "https://github.com/owner/repo.git" in clone
     # Nothing from the request is passed through a shell.
-    assert all(isinstance(part, str) for part in command)
+    assert all(isinstance(part, str) for part in clone)
     env = captured["env"]
     assert isinstance(env, dict)
     assert env["GIT_ALLOW_PROTOCOL"] == "https"
     assert env["GIT_TERMINAL_PROMPT"] == "0"
     assert env["GIT_CONFIG_NOSYSTEM"] == "1"
+    # Large-file objects are never downloaded.
+    assert env["GIT_LFS_SKIP_SMUDGE"] == "1"
 
 
 def test_clone_failure_message_hides_git_output(monkeypatch: pytest.MonkeyPatch) -> None:
-    class Completed:
-        returncode = 128
-        stdout = b""
-        stderr = b"fatal: repository 'https://github.com/owner/repo' not found"
+    def fake_run(command, environment, cwd, timeout):
+        return 128, "fatal: repository 'https://github.com/owner/repo' not found"
 
-    monkeypatch.setattr("app.fetch.subprocess.run", lambda *a, **k: Completed())
+    monkeypatch.setattr("app.fetch._run_command", fake_run)
     with pytest.raises(IntakeError) as error:
         load_from_github("https://github.com/owner/repo")
     assert "fatal" not in error.value.message
     assert "not found" not in error.value.message
+    assert error.value.reason == "repo_not_found"
 
 
 def test_parse_then_clone_uses_only_the_validated_slug(monkeypatch: pytest.MonkeyPatch) -> None:
     captured: dict[str, object] = {}
 
-    class Completed:
-        returncode = 0
-        stdout = b""
-        stderr = b""
+    def fake_run(command, environment, cwd, timeout):
+        captured.setdefault("commands", []).append(command)
+        return 0, ""
 
-    def fake_run(command, **kwargs):
-        captured["command"] = command
-        return Completed()
-
-    monkeypatch.setattr("app.fetch.subprocess.run", fake_run)
+    monkeypatch.setattr("app.fetch._run_command", fake_run)
     monkeypatch.setattr("app.fetch._read_directory", lambda *a, **k: None)
 
     load_from_github("https://github.com/owner/repo.git")
     assert parse_github_url("https://github.com/owner/repo.git") == "owner/repo"
-    assert captured["command"][-2] == "https://github.com/owner/repo.git"
+    clone = [command for command in captured["commands"] if "clone" in command][0]
+    assert clone[-2] == "https://github.com/owner/repo.git"
 
 
 # --- scripts/make_demo.py --------------------------------------------------
@@ -310,7 +303,7 @@ def test_clone_directory_is_deleted_after_the_scan(monkeypatch: pytest.MonkeyPat
         stderr = b""
 
     monkeypatch.setattr("app.fetch.tempfile.mkdtemp", tracking_mkdtemp)
-    monkeypatch.setattr("app.fetch.subprocess.run", lambda *a, **k: Completed())
+    monkeypatch.setattr("app.fetch._run_command", lambda *a, **k: (0, ""))
     monkeypatch.setattr("app.fetch._read_directory", lambda *a, **k: None)
 
     load_from_github("https://github.com/owner/repo")
@@ -337,7 +330,9 @@ def test_clone_directory_is_deleted_when_the_clone_fails(
         stderr = b"fatal: not found"
 
     monkeypatch.setattr("app.fetch.tempfile.mkdtemp", tracking_mkdtemp)
-    monkeypatch.setattr("app.fetch.subprocess.run", lambda *a, **k: Completed())
+    monkeypatch.setattr(
+        "app.fetch._run_command", lambda *a, **k: (128, "fatal: repository not found")
+    )
 
     with pytest.raises(IntakeError):
         load_from_github("https://github.com/owner/repo")

@@ -3097,3 +3097,221 @@ OpenAI-compatible script that records each request body.
 - A ZIP scan cannot be rescanned; a fix-and-reupload loop is the way to compare.
 - The web application still never writes into a scanned project. "Apply fix" is
   a command for the reader to run.
+
+---
+
+## Task 20 - Scan incomplete on real repositories, clone timeout and the Progress screen
+
+Three problems were reported together: a scan of a real repository answered
+**Scan incomplete**, a scan failed with "Cloning the repository took too long",
+and the Progress screen sat at "Starting the scan…".
+
+### The actual cause of "Scan incomplete"
+
+`github:TanimStu068/omniguard` was scanned and answered **Scan incomplete** with
+`skipped_files = 30` and the note "Skipped a file that is too large."
+
+The intake counted every entry it did not read as *skipped*, and the verdict
+rule makes any skipped file incomplete:
+
+```python
+def is_incomplete(scanner_states, skipped_files=0):
+    if skipped_files > 0:
+        return True
+```
+
+The 30 entries were 10 oversized files and 20 binary files: PNG screenshots, an
+APK, WebP icons, a Gradle wrapper JAR and two baseline-profile blobs. Measured
+directly against a clone of the repository:
+
+| Kind | Count | Examples |
+|---|---:|---|
+| Text, read | 107 | `.gitignore`, `A`, `Compilation`, … |
+| Under 1 MB, not text | 20 | `ic_launcher.webp`, `gradle-wrapper.jar`, `app-release.dm` |
+| Over 1 MB, not text | 10 | `app-release.apk`, `dashboard_omniguard.png`, `sentinel.png` |
+
+No ShipSafe scanner reads binary content, so nothing was actually left
+unchecked. Counting those files as skipped made almost every real repository
+**Scan incomplete** and hid the scans that genuinely had not finished. The
+same defect was in `backend/app/gittree.py`, so the history scan had it too.
+
+**Fix.** `SourceTree` now keeps two sets apart:
+
+- `skipped_files` / `skipped_paths` — an entry ShipSafe should have read and
+  could not: an oversized **text** file, a symbolic link, an unsafe path, an
+  encrypted entry, an unreadable entry. Any of these still makes a scan
+  incomplete.
+- `binary_files` / `binary_paths` — an image, an archive, compiled output.
+  Reported in a note, never counted as skipped.
+
+An oversized file is classified by reading only its first 8,000 bytes, so a
+large blob is never loaded to decide whether it is text.
+
+Comparison had to change with it. A finding whose file became non-text in the
+newer scan would otherwise have read as **fixed**. `ScanCoverage` gained
+`unreadable_paths`, and `compare.py` gained `REASON_FILE_NOT_TEXT` ("The file
+is no longer text in the new scan, so no scanner could read it").
+
+**Retest, against the real repository:**
+
+```
+intake 10.0s  source=github:TanimStu068/omniguard
+read=107 skipped=0 binary=30
+notes: ['30 file(s) are not text - images, archives or compiled output - so no scanner could read them.']
+states: {'secrets': 'ok', 'packages': 'ok', 'vulnerabilities': 'ok', 'risky_code': 'ok'}
+findings: 0
+VERDICT: No known issues found
+```
+
+### The actual cause of the clone timeout
+
+**The repository that timed out was never identified.** No server log on disk
+contains the message, and the only GitHub scans in the live database are
+`TanimStu068/flappy_bird_flutter`, `TanimStu068/Memory_merge_game` and
+`TanimStu068/omniguard`, all of which completed. The timeout was therefore
+**not reproduced**, and the cause below is what the code and measurements show,
+not a confirmed diagnosis of one failure.
+
+Timing the app's own clone command in a clean environment:
+
+| Repository | Clone | Working tree | Pack |
+|---|---:|---:|---:|
+| `TanimStu068/flappy_bird_flutter` | 3.86 s | 9.2 MB | 3.98 MiB |
+| `TanimStu068/omniguard` | 10.39 s | 24 MB | 10.59 MiB |
+
+Both are far inside the old 60 s limit, so neither repository is slow enough to
+explain a timeout on this link. What the code did show:
+
+1. `CLONE_TIMEOUT_SECONDS = 60` was a constant in `config.py`, not read from
+   the environment, so an operator on a slow link could not raise it.
+2. `subprocess.run(..., timeout=60)` killed only the `git` parent. Git's helper
+   processes could outlive a timed-out clone.
+3. A clone that failed on the network was reported as a failure with no second
+   route, even though GitHub serves the same tree as a ZIP.
+4. `POST /api/scans/progress` cloned **inside the request** and created the job
+   only afterwards, so a slow clone looked like a dead page.
+
+**Fix.**
+
+- The clone is depth 1, single branch, no tags, no submodules, and
+  `GIT_LFS_SKIP_SMUDGE=1` with `filter.lfs.required=false`, so large-file
+  objects are never downloaded. The history scan is untouched.
+- `GIT_TERMINAL_PROMPT=0` and `GIT_ASKPASS=/bin/true`, so Git never waits for
+  a password.
+- Every git command runs in its own process group and the group is killed on
+  timeout, so nothing is left running.
+- `SHIPSAFE_CLONE_TIMEOUT_SECONDS` sets the limit, default 120 s, clamped to
+  10–900 s. A value that is not a number falls back to the default rather than
+  disabling the limit.
+- A `git ls-remote` probe runs first. Missing or private raises
+  `repo_not_found`; a network failure or a probe timeout falls through to the
+  ZIP fallback.
+- On a clone timeout or a network failure,
+  `https://codeload.github.com/<owner>/<repo>/zip/HEAD` is downloaded. The host
+  is fixed, the path is rebuilt from the validated owner/repo pair, the
+  response is capped at 20 MB, and it is read with the same checks as an
+  upload. The single wrapper folder GitHub adds is stripped, so paths match a
+  clone. A note records that the fallback was used.
+- The working directory is removed in a `finally` block, and `remove_tree` now
+  makes a read-only directory writable and retries, because `shutil.rmtree`
+  with `ignore_errors=True` silently left scanned code on disk.
+
+**Verified:**
+
+- A forced clone timeout on `omniguard` fell back to the ZIP and read the same
+  tree: `files: 107 binary: 30 skipped: 0`, with the fallback note.
+- After a failed clone and after a successful one: no `/tmp/shipsafe-clone-*`
+  directory and no `git clone` or `git ls-remote` process.
+- `https://github.com/TanimStu068/definitely-not-here-xyz` and a nonexistent
+  owner both answer 404 from GitHub, and the probe turns that into
+  `repo_not_found`.
+
+### Why the page sat at "Starting the scan…"
+
+`POST /api/scans/progress` did the intake before creating the job, so until the
+clone finished there was no `job_id` and the screen had nothing to poll. The
+job is now created first and the whole scan — probe, clone, read, scanners,
+report — runs in the worker thread, reporting each stage as it starts and ends.
+
+The live stages of a real `omniguard` scan, captured from the API:
+
+```
+connect          running
+connect          done
+fetch            running  clone
+fetch            done     clone
+read             running
+read             done     107
+secrets          finished
+packages         finished
+vulnerabilities  finished
+risky_code       finished
+report           done
+final status: done
+```
+
+### The Progress screen
+
+Eight steps, each sent by the code doing the work: connecting, cloning (or
+**Downloading ZIP**, or **Extracting your ZIP**), reading files with the real
+count, the four scanners, and preparing the report. A finished step shows a
+tick, a running step a spinner, a failed step red. The bar is the share of
+steps that have actually finished.
+
+Scanner states are **waiting**, **running**, **finished**, **incomplete** and
+**failed**, each with an icon and a word. **Finished** means the scanner ran to
+the end and never that no problems were found. The scanner state is separate
+from the step state, so a scanner that failed still closes its step.
+
+A shield with a sweeping radar line is drawn in SVG and animated in CSS, with
+no added library. It moves only while a scan is running.
+
+**Measured in the browser:**
+
+```
+360px horizontal overflow: false
+animated elements while running: 3
+clipped step rows at 360px: 0
+animated elements after the scan ended: 0
+reduced-motion animation names: ["none","none","none"]
+```
+
+Steps at the moment the screenshot was taken:
+
+```
+Connecting to repository         ✓ Done
+Extracting your ZIP              ✓ Done
+Reading files                    ◌ Running
+Checking for leaked secrets      · Waiting
+Checking packages                · Waiting
+Looking up known vulnerabilities · Waiting
+Analyzing risky code             · Waiting
+Preparing your report            · Waiting
+progress bar value: 25
+```
+
+### Tests
+
+New file `backend/tests/test_scan_process.py`, 13 tests, covering a demo scan,
+a ZIP upload, a failed clone (missing repository, timeout with ZIP fallback,
+network failure, no directory left behind, no git process left behind, timeout
+configuration) and a very fast scan that finishes before the first poll.
+
+- `cd backend && ../.venv/bin/python -m pytest -q`: **895 passed, 1 warning**.
+- `cd frontend && npm run build`: clean.
+- Browser suites against a server with no AI key: **60 passed at 1280 px and
+  60 passed at 360 px**.
+
+### Not done, or worth knowing
+
+- **The clone timeout was never reproduced.** The cause above is inferred from
+  the code and from timing two other repositories, not from the failing one.
+- With a **real Gemini key loaded, 10 browser tests fail** (the 5 explainer and
+  Fix-with-AI journeys at both widths). Those tests intercept the explainer
+  routes; with a live key the page shows the free-tier notice as a second
+  `role="alert"`, and the tests' single-alert assertions fail. This is a
+  pre-existing test-environment problem, not a regression: the same 120 tests
+  pass with no key. It is not fixed here because it needs a decision about how
+  the suite should behave when a key is present.
+- The demo route still answers with a finished report rather than a job, so
+  "Try a vulnerable app" does not show the Progress screen.

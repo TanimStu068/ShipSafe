@@ -62,7 +62,15 @@ from .db import ScanStore
 from .compare import compare_scans
 from .demo import DemoUnavailable, generate_demo_tree, is_demo_source
 from .explanations import LANGUAGES, normalise_language, rule_help
-from .fetch import IntakeError, SourceTree, load_from_github, load_from_zip
+from .fetch import (
+    STAGE_CONNECT,
+    STAGE_FETCH,
+    IntakeError,
+    SourceTree,
+    load_from_github,
+    load_from_zip,
+    parse_github_url,
+)
 from .fixes import (
     DEPENDENCY_SCANNERS,
     FixStore,
@@ -71,7 +79,7 @@ from .fixes import (
     generate_fix,
 )
 from .models import Finding, ScannerName, Severity
-from .progress import ScanJobStore
+from .progress import DONE, RUNNING, STAGE_REPORT, ScanJobStore
 from .scan import run_scanners
 from .verdict import compute_verdict
 
@@ -338,11 +346,16 @@ def create_app() -> FastAPI:
         url: str | None = None,
         upload: UploadFile | None = File(default=None),
     ) -> dict[str, object]:
-        """Start a scan in the background so the Progress screen can follow it.
+        """Start a scan as a job so the Progress screen can follow it.
 
-        The intake happens here, so a refused upload or URL is still an
-        immediate error. The scanners then run in a worker thread and the
-        client polls ``GET /api/scans/progress/{job_id}``.
+        The job is created before anything is fetched, so the screen has
+        something to follow from the first moment. Everything - reaching the
+        repository, cloning it, reading the files, the four scanners and the
+        report - runs in one worker thread and reports each stage as it starts
+        and as it ends.
+
+        A refused URL or upload is still an immediate error: the URL is
+        validated and the upload is read here, before the job starts.
         """
         require_login(request, load_settings(), sessions)
         if upload is None and url is None:
@@ -350,35 +363,81 @@ def create_app() -> FastAPI:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Send a GitHub URL or upload a ZIP file.",
             )
-        _take_scan_slot(scan_slots)
-        try:
-            if upload is not None:
-                tree = load_from_zip(_read_upload(upload))
-            else:
-                tree = load_from_github(url or "")
-        except BaseException:
-            scan_slots.release()
-            raise
+        if upload is not None:
+            # Read and size-check the upload now, so a file that is too large
+            # or not a ZIP is refused before a job exists.
+            data = _read_upload(upload)
+            try:
+                load_from_zip(data)
+            except IntakeError:
+                raise
+        else:
+            # Validate the URL now, so a bad one is refused before a job exists.
+            data = None
+            parse_github_url(url or "")
 
+        _take_scan_slot(scan_slots)
         job = jobs.create()
 
         def report(name: str, state: str) -> None:
             jobs.set_scanner(job.job_id, name, state)
+            # The stage mirrors the scanner: "running" while it works, and
+            # "done" once it has settled in any way. "done" means the step is
+            # over, never that the scanner found nothing.
+            stage_state = RUNNING if state == "running" else DONE
+            jobs.set_stage(job.job_id, name, stage_state)
+
+        def on_stage(key: str, state: str, detail: str) -> None:
+            jobs.set_stage(job.job_id, key, state, detail)
 
         def work() -> None:
             try:
-                record = _store_scan(
-                    store, tree, on_scanner=report, temp_trees=app.state.temp_trees
-                )
-            except Exception:
-                # The exception text can quote scanned content, so the client
-                # only ever sees ShipSafe's own wording.
-                logger.error("background scan %s failed", job.job_id)
-                jobs.fail(job.job_id, "The scan could not be completed.")
-                return
+                try:
+                    if data is not None:
+                        # An upload is already in memory; there is nothing to
+                        # connect to or download.
+                        jobs.set_stage(job.job_id, STAGE_CONNECT, DONE)
+                        jobs.set_stage(job.job_id, STAGE_FETCH, DONE, "upload")
+                        tree = load_from_zip(data, on_stage=on_stage)
+                    else:
+                        tree = load_from_github(url or "", on_stage=on_stage)
+                except IntakeError as error:
+                    # The message is ShipSafe's own; the reason lets the screen
+                    # offer the right way out. Nothing from git reaches here.
+                    logger.warning("scan intake refused reason=%s", error.reason)
+                    stage = STAGE_CONNECT if not error.reason.startswith("clone") else STAGE_FETCH
+                    jobs.fail(job.job_id, error.message, reason=error.reason, stage=stage)
+                    return
+                except Exception:
+                    logger.error("scan intake %s failed", job.job_id)
+                    jobs.fail(
+                        job.job_id,
+                        "The scan could not be completed.",
+                        reason="intake_failed",
+                        stage=STAGE_FETCH,
+                    )
+                    return
+
+                jobs.set_stage(job.job_id, STAGE_REPORT, RUNNING)
+                try:
+                    record = _store_scan(
+                        store, tree, on_scanner=report, temp_trees=app.state.temp_trees
+                    )
+                except Exception:
+                    # The exception text can quote scanned content, so the client
+                    # only ever sees ShipSafe's own wording.
+                    logger.error("background scan %s failed", job.job_id)
+                    jobs.fail(
+                        job.job_id,
+                        "The scan could not be completed.",
+                        reason="scan_failed",
+                        stage=STAGE_REPORT,
+                    )
+                    return
+                jobs.set_stage(job.job_id, STAGE_REPORT, DONE)
+                jobs.finish(job.job_id, str(record["id"]))
             finally:
                 scan_slots.release()
-            jobs.finish(job.job_id, str(record["id"]))
 
         threading.Thread(target=work, name=f"shipsafe-scan-{job.job_id[:8]}", daemon=True).start()
         return job.as_dict()
@@ -422,30 +481,64 @@ def create_app() -> FastAPI:
     def rescan_with_progress(scan_id: str, request: Request) -> dict[str, object]:
         """Repeat a GitHub scan as a job, so the Progress screen can follow it."""
         require_login(request, load_settings(), sessions)
+        # The stored source is read and validated before a job exists, so a
+        # scan that cannot be repeated is refused immediately.
+        source = _rescan_source(store, scan_id)
         _take_scan_slot(scan_slots)
-        try:
-            tree = _tree_for_rescan(store, scan_id)
-        except BaseException:
-            scan_slots.release()
-            raise
-
         job = jobs.create()
 
         def report(name: str, state: str) -> None:
             jobs.set_scanner(job.job_id, name, state)
+            stage_state = RUNNING if state == "running" else DONE
+            jobs.set_stage(job.job_id, name, stage_state)
+
+        def on_stage(key: str, state: str, detail: str) -> None:
+            jobs.set_stage(job.job_id, key, state, detail)
 
         def work() -> None:
             try:
-                record = _store_scan(
-                    store, tree, on_scanner=report, temp_trees=app.state.temp_trees
-                )
-            except Exception:
-                logger.error("background rescan %s failed", job.job_id)
-                jobs.fail(job.job_id, "The scan could not be completed.")
-                return
+                try:
+                    tree = load_from_github(
+                        f"https://github.com/{source[len('github:'):]}",
+                        on_stage=on_stage,
+                    )
+                except IntakeError as error:
+                    logger.warning("rescan intake refused reason=%s", error.reason)
+                    jobs.fail(
+                        job.job_id,
+                        error.message,
+                        reason=error.reason,
+                        stage=STAGE_FETCH,
+                    )
+                    return
+                except Exception:
+                    logger.error("rescan intake %s failed", job.job_id)
+                    jobs.fail(
+                        job.job_id,
+                        "The scan could not be completed.",
+                        reason="intake_failed",
+                        stage=STAGE_FETCH,
+                    )
+                    return
+
+                jobs.set_stage(job.job_id, STAGE_REPORT, RUNNING)
+                try:
+                    record = _store_scan(
+                        store, tree, on_scanner=report, temp_trees=app.state.temp_trees
+                    )
+                except Exception:
+                    logger.error("background rescan %s failed", job.job_id)
+                    jobs.fail(
+                        job.job_id,
+                        "The scan could not be completed.",
+                        reason="scan_failed",
+                        stage=STAGE_REPORT,
+                    )
+                    return
+                jobs.set_stage(job.job_id, STAGE_REPORT, DONE)
+                jobs.finish(job.job_id, str(record["id"]))
             finally:
                 scan_slots.release()
-            jobs.finish(job.job_id, str(record["id"]))
 
         threading.Thread(target=work, name=f"shipsafe-rescan-{job.job_id[:8]}", daemon=True).start()
         return job.as_dict()

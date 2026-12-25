@@ -69,6 +69,9 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [demoBusy, setDemoBusy] = useState(false);
   const [demoProblem, setDemoProblem] = useState<string | null>(null);
+  // Bumped to start the same scan again. It is the key of the Progress
+  // screen, so a retry mounts a fresh one and its request runs once more.
+  const [attempt, setAttempt] = useState(0);
 
   const navigate = useCallback((next: Route) => {
     const path = routePath(next);
@@ -244,10 +247,13 @@ export default function App() {
 
       {view.kind === "ready" && route.name === "progress" && following && (
         <ProgressScreen
+          key={attempt}
           input={progressInput ?? undefined}
           rescanOf={progressRescan ?? undefined}
           onDone={(scanId) => navigate({ name: "report", scanId })}
           onCancelled={() => navigate({ name: "home" })}
+          onRetry={() => setAttempt((value) => value + 1)}
+          onUploadInstead={() => navigate({ name: "home" })}
           onLoggedOut={() => void refresh()}
         />
       )}

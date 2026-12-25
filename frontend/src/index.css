@@ -37,3 +37,59 @@ body {
   outline: 3px solid var(--accent);
   outline-offset: 2px;
 }
+
+/*
+ * Progress screen animation. CSS only, no library.
+ *
+ * The classes are applied by the component only while a scan is running, so
+ * removing them stops the motion at once when the scan ends or fails. A reader
+ * who asked for reduced motion gets a still picture instead.
+ */
+
+@keyframes ss-rotate {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes ss-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(1.35);
+  }
+}
+
+.ss-sweep {
+  transform-origin: 48px 46px;
+  animation: ss-rotate 2.4s linear infinite;
+}
+
+.ss-pulse {
+  transform-origin: 48px 46px;
+  animation: ss-pulse 1.6s ease-in-out infinite;
+}
+
+.ss-spin {
+  animation: ss-rotate 1s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ss-sweep,
+  .ss-pulse,
+  .ss-spin {
+    animation: none;
+  }
+
+  /* The bar still fills, but it snaps rather than sliding. */
+  [role="progressbar"] > div {
+    transition: none;
+  }
+}

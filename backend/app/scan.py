@@ -26,6 +26,11 @@ from .scanners import (
     scan_vulnerabilities,
 )
 from .config import SCAN_TIMEOUT_SECONDS
+from .progress import (
+    SCANNER_FAILED,
+    SCANNER_FINISHED,
+    SCANNER_INCOMPLETE,
+)
 
 logger = logging.getLogger("shipsafe.scan")
 
@@ -52,7 +57,9 @@ def run_scanners(
 
     ``on_scanner`` is called with ``(scanner name, state)`` before and after
     each scanner, so the Progress screen can show them ticking off. It receives
-    only ShipSafe's own scanner names and states.
+    only ShipSafe's own scanner names and states: ``running`` first, then
+    ``finished``, ``incomplete`` or ``failed``. ``finished`` means the scanner
+    ran to the end and says nothing about what it found.
 
     The network scanners stop once ``timeout_seconds`` has passed. A scanner
     that stops early is marked failed, so the verdict is "Scan incomplete" and
@@ -66,6 +73,7 @@ def run_scanners(
     coverage = result.coverage
     coverage.tree_paths = {item.path for item in tree.files}
     coverage.skipped_paths = set(tree.skipped_paths)
+    coverage.unreadable_paths = set(tree.binary_paths)
 
     files = [(item.path, item.text) for item in tree.files]
     manifest = parse_manifests(files)
@@ -109,14 +117,17 @@ def run_scanners(
                 result.findings.extend(outcome.findings)
                 _add_notes(result, outcome.notes)
                 if outcome.incomplete:
-                    # Part of the code was not parsed, so the scanner did not
-                    # finish checking everything.
-                    raise _ScannerFailed
+                    # Part of the code was not parsed, so the scanner ran but
+                    # could not check everything it was given.
+                    raise _ScannerIncomplete
             result.scanner_states[scanner.value] = ScannerState.OK
-            announce(scanner, ScannerState.OK.value)
+            announce(scanner, SCANNER_FINISHED)
+        except _ScannerIncomplete:
+            result.scanner_states[scanner.value] = ScannerState.FAILED
+            announce(scanner, SCANNER_INCOMPLETE)
         except _ScannerFailed:
             result.scanner_states[scanner.value] = ScannerState.FAILED
-            announce(scanner, ScannerState.FAILED.value)
+            announce(scanner, SCANNER_FAILED)
         except RiskyCodeUnavailable:
             # Semgrep is missing, timed out or answered with something
             # unexpected. The reason is ShipSafe's own text, not scanned code.
@@ -128,14 +139,14 @@ def run_scanners(
                     "The risky-code scanner could not run, so risky code was not checked."
                 ],
             )
-            announce(scanner, ScannerState.FAILED.value)
+            announce(scanner, SCANNER_FAILED)
         except Exception:
             # The exception text can quote scanned content, so only the
             # scanner name is logged.
             logger.error("scanner %s failed", scanner.value)
             result.scanner_states[scanner.value] = ScannerState.FAILED
             _add_notes(result, [f"The {scanner.value} scanner failed."])
-            announce(scanner, ScannerState.FAILED.value)
+            announce(scanner, SCANNER_FAILED)
 
         if result.scanner_states[scanner.value] is not ScannerState.OK:
             # A scanner that did not finish cannot confirm that a finding is
@@ -157,6 +168,10 @@ def run_scanners(
 
 class _ScannerFailed(Exception):
     """Raised inside the loop when a scanner reached a network and could not finish."""
+
+
+class _ScannerIncomplete(Exception):
+    """Raised when a scanner ran but could not check everything it was given."""
 
 
 def _add_notes(result: ScanResult, notes: list[str]) -> None:

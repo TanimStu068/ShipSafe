@@ -22,9 +22,17 @@ from app.progress import (
     JOB_DONE,
     JOB_FAILED,
     JOB_RUNNING,
+    SCANNER_FAILED,
+    SCANNER_FINISHED,
+    SCANNER_INCOMPLETE,
     SCANNER_NAMES,
+    STAGE_ORDER,
     ScanJobStore,
 )
+
+# The settled states a scanner can end in. "finished" means it ran to the end,
+# never that the code is free of problems.
+SETTLED = {SCANNER_FINISHED, SCANNER_INCOMPLETE, SCANNER_FAILED}
 
 
 def zip_bytes(entries: dict[str, str]) -> bytes:
@@ -61,7 +69,16 @@ def test_a_job_dict_holds_only_shipsafe_own_fields() -> None:
     store = ScanJobStore()
     job = store.create()
     body = job.as_dict()
-    assert set(body) == {"job_id", "status", "scanners", "scan_id", "detail"}
+    assert set(body) == {
+        "job_id",
+        "status",
+        "scanners",
+        "stages",
+        "scan_id",
+        "detail",
+        "reason",
+    }
+    assert tuple(body["stages"]) == STAGE_ORDER
 
 
 def test_scanner_state_is_recorded_and_ignored_for_unknown_names() -> None:
@@ -163,9 +180,9 @@ def test_a_scan_job_ends_done_with_every_scanner_settled(logged_in: TestClient) 
     assert finished["status"] == JOB_DONE
     assert finished["detail"] is None
     assert set(finished["scanners"]) == set(SCANNER_NAMES)
-    assert all(state in {"ok", "failed"} for state in finished["scanners"].values())
-    assert finished["scanners"]["secrets"] == "ok"
-    assert finished["scanners"]["risky_code"] == "ok"
+    assert all(state in SETTLED for state in finished["scanners"].values())
+    assert finished["scanners"]["secrets"] == SCANNER_FINISHED
+    assert finished["scanners"]["risky_code"] == SCANNER_FINISHED
 
     report = logged_in.get(f"/api/scans/{finished['scan_id']}").json()
     assert report["verdict"] == "Do not ship"
@@ -179,8 +196,11 @@ def test_a_job_scanner_order_matches_the_report(logged_in: TestClient) -> None:
     )
     finished = wait_for_job(logged_in, started.json()["job_id"])
     report = logged_in.get(f"/api/scans/{finished['scan_id']}").json()
+    # The stored report says "ok"; the live job says "finished". They describe
+    # the same outcome, so a scanner that finished must never read as failed.
+    expected = {"ok": SCANNER_FINISHED, "failed": SCANNER_FAILED}
     for name, state in report["scanner_states"].items():
-        assert finished["scanners"][name] == state
+        assert finished["scanners"][name] == expected[state]
 
 
 def test_a_failing_scanner_still_ends_the_job_done(logged_in: TestClient, monkeypatch) -> None:
@@ -361,7 +381,7 @@ def test_the_progress_callback_sees_every_scanner_twice() -> None:
     run_scanners(tree, on_scanner=lambda name, state: seen.append((name, state)))
     assert [name for name, _ in seen] == [name for name in SCANNER_NAMES for _ in (0, 1)]
     assert [state for _, state in seen[::2]] == ["running"] * 4
-    assert all(state in {"ok", "failed"} for _, state in seen[1::2])
+    assert all(state in SETTLED for _, state in seen[1::2])
 
 
 # --- Bounded concurrency ---------------------------------------------------

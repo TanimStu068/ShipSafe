@@ -45,8 +45,25 @@ MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 MAX_TOTAL_SOURCE_BYTES = 50 * 1024 * 1024
 MAX_FILE_BYTES = 1 * 1024 * 1024
 MAX_FILES = 5000
-CLONE_TIMEOUT_SECONDS = 60
 SCAN_TIMEOUT_SECONDS = 60
+
+# How long a clone may take, and how long the GitHub ZIP fallback may take.
+# Both are read from the environment so an operator on a slow link can raise
+# them without editing code. The value is clamped, so a typo cannot turn the
+# limit off or make it absurdly small.
+CLONE_TIMEOUT_ENV = "SHIPSAFE_CLONE_TIMEOUT_SECONDS"
+CLONE_TIMEOUT_SECONDS = 120
+MIN_CLONE_TIMEOUT_SECONDS = 10
+MAX_CLONE_TIMEOUT_SECONDS = 900
+
+# How long the reachability probe may take before ShipSafe calls the network
+# unreachable. Kept short: it only answers "does this repository exist".
+PROBE_TIMEOUT_SECONDS = 15
+
+# The hosts the ZIP fallback may download from. The URL is rebuilt from the
+# validated owner/repo pair, and a redirect anywhere else is refused.
+ZIP_DOWNLOAD_HOSTS = frozenset({"codeload.github.com"})
+ZIP_DOWNLOAD_MAX_BYTES = MAX_UPLOAD_BYTES
 
 # A scan runs in a worker thread, so an unauthenticated-but-logged-in client
 # could otherwise start an unbounded number of them at once. Two scans at a
@@ -119,6 +136,22 @@ class GeminiSettings:
     @property
     def configured(self) -> bool:
         return bool(self.api_key and self.model)
+
+
+def clone_timeout_seconds() -> int:
+    """The clone timeout, from the environment, clamped to a sane range.
+
+    A value that is not a number falls back to the default rather than
+    disabling the limit.
+    """
+    raw = os.environ.get(CLONE_TIMEOUT_ENV, "").strip()
+    if not raw:
+        return CLONE_TIMEOUT_SECONDS
+    try:
+        value = int(raw)
+    except ValueError:
+        return CLONE_TIMEOUT_SECONDS
+    return max(MIN_CLONE_TIMEOUT_SECONDS, min(MAX_CLONE_TIMEOUT_SECONDS, value))
 
 
 def database_path() -> Path:

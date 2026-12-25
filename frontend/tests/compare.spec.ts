@@ -65,8 +65,19 @@ const RUNNING_JOB = JSON.stringify({
     vulnerabilities: "waiting",
     risky_code: "waiting",
   },
+  stages: {
+    connect: { state: "done", detail: "" },
+    fetch: { state: "done", detail: "clone" },
+    read: { state: "done", detail: "12" },
+    secrets: { state: "running", detail: "" },
+    packages: { state: "waiting", detail: "" },
+    vulnerabilities: { state: "waiting", detail: "" },
+    risky_code: { state: "waiting", detail: "" },
+    report: { state: "waiting", detail: "" },
+  },
   scan_id: null,
   detail: null,
+  reason: null,
 });
 
 test.describe("Compare and Rescan", () => {

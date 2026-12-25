@@ -243,12 +243,22 @@ export function ScannerStateRow({
     <li className="flex flex-wrap items-center justify-between gap-2 border-b border-[#22304D] py-3 last:border-b-0">
       <span>{SCANNER_LABEL[scanner]}</span>
       <span className="font-semibold" style={{ color: view.colour }}>
-        <span aria-hidden="true" className="mr-2">
-          {view.icon}
-        </span>
+        <StateIcon icon={view.icon} spinning={view.spinning} />
         {view.label}
       </span>
     </li>
+  );
+}
+
+/** A small icon that can spin, so "running" is visible without colour. */
+export function StateIcon({ icon, spinning }: { icon: string; spinning?: boolean }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={`mr-2 inline-block ${spinning ? "ss-spin" : ""}`}
+    >
+      {icon}
+    </span>
   );
 }
 
@@ -256,10 +266,20 @@ function describeState(state: ScannerState | JobState): {
   label: string;
   icon: string;
   colour: string;
+  spinning?: boolean;
 } {
-  if (state === "ok") return { label: "Finished", icon: "✓", colour: COLOUR.green };
+  // "Finished" means the scanner ran to the end. It never means the code is
+  // free of problems: the report is what says what was found.
+  if (state === "ok" || state === "finished") {
+    return { label: "Finished", icon: "✓", colour: COLOUR.green };
+  }
+  if (state === "incomplete") {
+    return { label: "Incomplete", icon: "!", colour: COLOUR.amber };
+  }
   if (state === "failed") return { label: "Failed", icon: "✕", colour: COLOUR.red };
-  if (state === "running") return { label: "Running", icon: "…", colour: COLOUR.accent };
+  if (state === "running") {
+    return { label: "Running", icon: "◌", colour: COLOUR.accent, spinning: true };
+  }
   if (state === "waiting") return { label: "Waiting", icon: "·", colour: COLOUR.muted };
   return { label: "Not run", icon: "–", colour: COLOUR.amber };
 }
