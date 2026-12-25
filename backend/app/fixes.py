@@ -32,6 +32,7 @@ import ast
 import difflib
 import json
 import logging
+import os
 import re
 import shutil
 import subprocess
@@ -50,7 +51,7 @@ from .config import AiSettings, GeminiSettings
 from .fetch import SourceTree
 from .gemini import DEFAULT_TIMEOUT_MS, GeminiModel, GeminiUnavailable, StructuredModel
 from .manifests import NPM, PYPI, parse_manifests
-from .models import ScannerName, ScannerState
+from .models import ScannerName, subject_key
 from .registries import NpmRegistry, OsvClient, PyPiRegistry, RegistryUnavailable
 from .scan import run_scanners
 from .scanners.risky_code import QUOTED_VALUE, SECRET_BEARING_RULES
@@ -683,19 +684,112 @@ def _plan_with_structured_model(
 # --- syntax ----------------------------------------------------------------
 
 
-# Only the file kinds ShipSafe can really parse. A JSX or TypeScript file is
+# Only the file kinds ShipSafe can really parse. A file of any other kind is
 # refused rather than offered with a syntax check that cannot read it.
 JS_SUFFIXES = frozenset({".js", ".cjs"})
 PYTHON_SUFFIXES = frozenset({".py", ".pyi"})
+# TypeScript and JSX are parsed by ``tsc --noCheck``, which reads the file and
+# reports a syntax error without type-checking it and without running it.
+TYPESCRIPT_SUFFIXES = frozenset({".ts", ".tsx", ".mts", ".cts", ".jsx"})
+
+# ``--noCheck`` arrived in TypeScript 5.6. An older ``tsc`` rejects the option
+# itself, which must never be read as "this file has a syntax error", so the
+# checker is probed once and a ``tsc`` that cannot do a parse-only run is
+# treated as absent.
+TSC_PARSE_ONLY_FLAGS = (
+    "--noCheck",
+    "--noEmit",
+    "--skipLibCheck",
+    "--noResolve",
+    "--target",
+    "esnext",
+    "--jsx",
+    "preserve",
+    "--allowJs",
+    "--pretty",
+    "false",
+)
+TSC_PROBE_SOURCE = "export const probe: number = 1;\n"
+TSC_TIMEOUT_SECONDS = 30
+_tsc_state: bool | None = None
+_tsc_lock = threading.Lock()
+
+
+def _tsc_executable() -> str | None:
+    """Path to a ``tsc`` that can do a parse-only run, or None.
+
+    ``SHIPSAFE_TSC_BIN`` wins, then ``PATH``, then the TypeScript that ships
+    with ShipSafe's own frontend. ShipSafe never installs TypeScript as part
+    of a scan or a fix.
+    """
+    configured = os.environ.get("SHIPSAFE_TSC_BIN")
+    if configured:
+        return configured if Path(configured).is_file() else None
+    found = shutil.which("tsc")
+    if found:
+        return found
+    # The frontend's own copy, found from this module's location.
+    here = Path(__file__).resolve()
+    for parent in here.parents:
+        candidate = parent / "frontend" / "node_modules" / "typescript" / "bin" / "tsc"
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
+def _run_tsc(executable: str, workdir: Path, target: Path) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(
+        [executable, *TSC_PARSE_ONLY_FLAGS, str(target)],
+        # An isolated directory holding only the copy, so no tsconfig.json from
+        # the scanned project and none from anywhere else is ever loaded.
+        env={"PATH": "/usr/bin:/bin", "HOME": str(workdir), "LANG": "C"},
+        cwd=str(workdir),
+        capture_output=True,
+        timeout=TSC_TIMEOUT_SECONDS,
+        check=False,
+    )
+
+
+def _tsc_can_parse_only() -> bool:
+    """True when the available ``tsc`` really does a parse-only run.
+
+    Probed once with a file that certainly parses, so a ``tsc`` that does not
+    understand ``--noCheck`` is never mistaken for a checker that found an
+    error. Without a working checker ShipSafe refuses the change rather than
+    offering one it could not check.
+    """
+    global _tsc_state
+    with _tsc_lock:
+        if _tsc_state is not None:
+            return _tsc_state
+        executable = _tsc_executable()
+        if executable is None:
+            _tsc_state = False
+            return _tsc_state
+        workdir = Path(tempfile.mkdtemp(prefix="shipsafe-tsc-probe-"))
+        try:
+            target = workdir / "probe.ts"
+            target.write_text(TSC_PROBE_SOURCE, encoding="utf-8")
+            try:
+                completed = _run_tsc(executable, workdir, target)
+            except (OSError, subprocess.TimeoutExpired):
+                _tsc_state = False
+                return _tsc_state
+            _tsc_state = completed.returncode == 0
+        finally:
+            shutil.rmtree(workdir, ignore_errors=True)
+        return _tsc_state
 
 
 def check_syntax(path: str, text: str) -> str:
     """Parse the modified copy, or raise. Nothing here executes the file.
 
     Python is parsed in this process. JavaScript is parsed by ``node --check``,
-    which reads the file and reports a syntax error without running it. A
-    language ShipSafe cannot parse - TypeScript and JSX among them - is refused
-    rather than passed unchecked.
+    and TypeScript and JSX by ``tsc --noCheck``. Each reads the file and reports
+    a syntax error without running it, and ``--noCheck`` keeps the TypeScript
+    run to parsing alone, so a type error in the reader's own project is never
+    read as a syntax error. A language ShipSafe cannot parse, or one whose
+    checker is not installed, is refused rather than passed unchecked.
     """
     suffix = Path(path).suffix.lower()
     if suffix in PYTHON_SUFFIXES:
@@ -750,6 +844,36 @@ def check_syntax(path: str, text: str) -> str:
             raise FixUnavailable("The change leaves the requirements file unreadable, so it was not used.")
         return "requirements"
 
+    if suffix in TYPESCRIPT_SUFFIXES:
+        if not _tsc_can_parse_only():
+            raise FixUnavailable(
+                "No TypeScript syntax checker is available on the server, so the "
+                "change could not be checked."
+            )
+        executable = _tsc_executable()
+        if executable is None:  # pragma: no cover - the probe just found one
+            raise FixUnavailable(
+                "No TypeScript syntax checker is available on the server, so the "
+                "change could not be checked."
+            )
+        workdir = Path(tempfile.mkdtemp(prefix="shipsafe-syntax-"))
+        try:
+            # The copy keeps the real suffix, so tsc parses it as the language it
+            # is, and it is the only file in the directory.
+            target = workdir / f"copy{suffix}"
+            target.write_text(text, encoding="utf-8", errors="replace")
+            try:
+                completed = _run_tsc(executable, workdir, target)
+            except (OSError, subprocess.TimeoutExpired) as error:
+                raise FixUnavailable("The TypeScript syntax check could not run.") from error
+            if completed.returncode != 0:
+                raise FixUnavailable(
+                    "The change does not parse as TypeScript, so it was not used."
+                )
+        finally:
+            shutil.rmtree(workdir, ignore_errors=True)
+        return "tsc-nocheck"
+
     raise FixUnavailable(
         "ShipSafe has no syntax checker for this kind of file, so it will not "
         "offer a change it could not check."
@@ -787,12 +911,101 @@ def _copy_tree(tree: SourceTree, path: str, text: str) -> SourceTree:
     )
 
 
-def _scan_finished(result) -> bool:
-    if result.skipped_files:
+def _scanner_read_file(result, scanner: str, path: str) -> bool:
+    """True when this scanner read this file completely in this run."""
+    read = result.read_coverage.get(scanner)
+    if read is None:
+        # The scanner recorded nothing at all, so nothing is known about where
+        # it looked.
         return False
-    if not result.scanner_states:
+    if path in read.unchecked_files:
         return False
-    return all(state is ScannerState.OK for state in result.scanner_states.values())
+    if scanner in DEPENDENCY_SCANNERS:
+        # A dependency scanner reads manifests, not source files. It recorded
+        # what it did this run and did not mark this file as unreadable, so the
+        # manifest was read; what it looked up is recorded per subject.
+        return True
+    return path in read.checked_files
+
+
+def _scanner_had_a_view_of_file(result, scanner: str, path: str) -> bool:
+    """True when this scanner had anything to say about this file in this run."""
+    read = result.read_coverage.get(scanner)
+    if read is None:
+        return False
+    if path in read.checked_files or path in read.unchecked_files:
+        return True
+    if any(
+        item.scanner.value == scanner and item.file == path for item in result.findings
+    ):
+        return True
+    prefix = f"{path}\x1f"
+    return any(key.startswith(prefix) for key in read.known_subjects)
+
+
+def _subject_was_looked_up(result, scanner: str, path: str, subject: str) -> bool:
+    """True when this dependency was looked up, or is no longer in the manifest."""
+    read = result.read_coverage.get(scanner)
+    if read is None:
+        return False
+    if path in read.unchecked_files:
+        return False
+    key = subject_key(path, subject)
+    if key in read.checked_subjects:
+        return True
+    # Not in the manifest this run, and the manifest was read completely.
+    return key not in read.known_subjects
+
+
+def _finding_was_read(result, finding: dict[str, Any]) -> bool:
+    """True when this rescan really read the place this one finding is in.
+
+    A fix makes a claim about one finding, so it asks one question: did the
+    scanner that reported this finding read this finding's own file, or look up
+    this finding's own dependency, in this run? A scanner that failed for an
+    unrelated reason - a registry it could not reach, a different file it could
+    not parse - does not answer that question against this finding.
+
+    The check stays strict wherever it matters. It is false when the file was
+    skipped by intake, when the file is no longer text, when the file is not in
+    the tree at all, when the scanner recorded no coverage, when the file is one
+    the scanner could not read completely, and when the dependency was never
+    looked up. In every one of those cases nothing was proven about this
+    finding, so no patch may be offered.
+    """
+    scanner = str(finding.get("scanner", ""))
+    path = str(finding.get("file", ""))
+    subject = str(finding.get("subject", ""))
+
+    coverage = result.coverage
+    if path in coverage.skipped_paths:
+        return False
+    if path in coverage.unreadable_paths:
+        return False
+    if path not in coverage.tree_paths:
+        return False
+
+    if scanner in DEPENDENCY_SCANNERS:
+        return _subject_was_looked_up(result, scanner, path, subject)
+    return _scanner_read_file(result, scanner, path)
+
+
+def _scanners_that_lost_the_changed_file(baseline, after, path: str) -> list[str]:
+    """Scanners that had a view of the changed file before, but not after.
+
+    The change touches one file, so a new finding can only appear in that file.
+    A scanner that read the file before and could not read it after cannot say
+    whether its findings in that file changed, so nothing may be claimed.
+    Scanners that never looked at the file - a dependency scanner and a source
+    file, say - are out of scope and cannot have missed anything in it.
+    """
+    lost: list[str] = []
+    for scanner in sorted(baseline.read_coverage):
+        if not _scanner_had_a_view_of_file(baseline, scanner, path):
+            continue
+        if not _scanner_read_file(after, scanner, path):
+            lost.append(scanner)
+    return lost
 
 
 def _same_place(item: Any, finding: dict[str, Any], span: tuple[int, int]) -> bool:
@@ -814,7 +1027,11 @@ def _same_place(item: Any, finding: dict[str, Any], span: tuple[int, int]) -> bo
 
 
 def _new_findings(before: Sequence[Any], after: Sequence[Any]) -> list[Any]:
-    """Findings in ``after`` that the earlier scan did not already have."""
+    """Findings in ``after`` that the earlier scan did not already have.
+
+    Compared over the whole tree, never only the file the change touched, so a
+    change that introduces a finding anywhere in the project is still refused.
+    """
     counts = Counter(item.fingerprint for item in before)
     new = []
     for item in after:
@@ -881,10 +1098,11 @@ def generate_fix(
         )
 
     baseline = run_scanners(_copy_tree(tree, path, text), npm=npm, pypi=pypi, osv=osv)
-    if not _scan_finished(baseline):
+    if not _finding_was_read(baseline, finding):
         return rejected(
-            "The rescan of the unchanged code did not finish, so ShipSafe cannot "
-            "tell whether the finding is really there. No patch was offered.",
+            "The rescan of the unchanged code did not read the place this finding "
+            "is in, so ShipSafe cannot tell whether the finding is really there. "
+            "No patch was offered.",
             source,
             path,
         )
@@ -898,12 +1116,22 @@ def generate_fix(
             )
 
     after = run_scanners(_copy_tree(tree, path, new_text), npm=npm, pypi=pypi, osv=osv)
-    if not _scan_finished(after):
+    if not _finding_was_read(after, finding):
         return rejected(
-            "The rescan of the change did not finish, so ShipSafe cannot say the "
-            "finding is gone. No patch was offered.",
+            "The rescan of the change did not read the place this finding is in, "
+            "so ShipSafe cannot say the finding is gone. No patch was offered.",
             source,
             path,
+        )
+    lost = _scanners_that_lost_the_changed_file(baseline, after, path)
+    if lost:
+        return rejected(
+            "The rescan of the change could not read the changed file with every "
+            "scanner that had looked at it, so ShipSafe cannot say whether the "
+            "change added a finding. No patch was offered.",
+            source,
+            path,
+            notes=[f"The {name} scanner could not read {path} after the change." for name in lost],
         )
     if any(_same_place(item, finding, span) for item in after.findings):
         return rejected(

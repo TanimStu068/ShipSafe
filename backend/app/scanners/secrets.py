@@ -82,9 +82,68 @@ COMPILED_PATTERNS: tuple[tuple[str, Severity, re.Pattern[str]], ...] = (
 GENERIC_ASSIGNMENT = re.compile(
     rf"(?i)(?P<name>{NAME})\s*[:=]\s*(?:{QUOTED_VALUE}|{BARE_VALUE})"
 )
+
+
+# Reading the secret from the environment at run time is the fix for this rule,
+# not a violation of it. Without this, rewriting
+#
+#     const TOKEN = "a-real-secret-value";
+# to
+#     const TOKEN = process.env.TOKEN;
+#
+# is itself reported as a hard-coded secret, so no fix for the rule can ever
+# pass its own rescan.
+#
+# The list is deliberately narrow: only expressions that name an environment or
+# a secret store. A value that is any other reference or a call is still
+# examined by the entropy check below, so a real secret written as a bare word
+# is still reported. Nothing here can match a literal.
+#
+# Matching the head of an expression is not enough on its own. The rest of the
+# expression is examined too, because
+#
+#     const TOKEN = process.env.TOKEN ?? "a-real-secret-value";
+#
+# still commits a secret while reading like a fix.
+# One expression that reads a secret from the environment or a secret store.
+ENV_READ = r"""(?:
+      process\.env(?:\.[A-Za-z_][A-Za-z0-9_]*|\[[^\]]+\])
+    | (?:Deno|Bun)\.env(?:\.[A-Za-z_][A-Za-z0-9_]*|\[[^\]]+\])
+    | import\.meta\.env(?:\.[A-Za-z_][A-Za-z0-9_]*|\[[^\]]+\])
+    | os\.environ(?:\.get\([^)]*\)|\[[^\]]+\]|\.setdefault\([^)]*\))
+    | os\.getenv\([^)]*\)
+    | getenv\([^)]*\)
+    | env\[[^\]]+\]
+    | env\.get\([^)]*\)
+    | (?:secrets|vault|secretstore|keyvault|credentials)\.[A-Za-z_][A-Za-z0-9_.]*
+)"""
+NON_LITERAL_VALUE = re.compile(rf"^{ENV_READ}[;,)]*$", re.VERBOSE)
+# The same read at the start of the whole right-hand side, so a fallback that
+# follows it without a space is still recognised as an environment read.
+ENV_READ_HEAD = re.compile(rf"^\s*[:=]\s*{ENV_READ}", re.VERBOSE)
+LITERAL_IN_EXPRESSION = re.compile(r"[\"']([^\"'\s]{8,200})[\"']")
+# A secret-named assignment on its own, for a value GENERIC_ASSIGNMENT cannot
+# capture because the value itself holds a quote - ``getenv("X") or "a-secret"``.
+NAMED_ASSIGNMENT = re.compile(rf"(?i)(?P<name>{NAME})\s*[:=]")
 ENV_FILE_ASSIGNMENT = re.compile(
     rf"(?i)^\s*(?:export\s+)?(?P<name>{NAME})\s*=\s*{BARE_VALUE}"
 )
+
+# A right-hand side that is code rather than a written-out value. An
+# unquoted expression that reads a member, calls something, indexes, compares
+# or falls back is a reference to something computed at run time, so nothing
+# secret is committed on this line:
+#
+#     token: z.string().min(1),
+#     studentToken: config.studentToken,
+#     const token = headerToken === null
+#
+# Only unquoted values are examined. A quoted value is always a literal, so
+# `const API_KEY = "Ab3..."` is still reported, and a real secret-shaped
+# literal that happens to contain a dot or a bracket is still reported because
+# the pattern requires an identifier to start it.
+CODE_ACCESSOR = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*\s*(?:\.|\(|\[)")
+CODE_OPERATOR = re.compile(r"===|!==|==|!=|\?\?|\|\||&&|\bnull\b|\bundefined\b")
 
 PLACEHOLDER_VALUES = frozenset(
     {
@@ -268,7 +327,24 @@ def _scan_line(line: str, is_env_file: bool) -> list[SecretCandidate]:
         if not _name_is_secret(name):
             continue
         value = match.group(2) or match.group(3)
-        if not value or _is_placeholder(value) or not looks_random(value):
+        if not value or _is_placeholder(value):
+            continue
+        # An unquoted expression that reads a member, calls something or
+        # compares is code, not a committed value.
+        if _is_code_reference(value):
+            continue
+        # A right-hand side that starts by reading the secret from the
+        # environment or a secret store is the fix for this rule, not a
+        # violation of it - unless a literal secret still sits beside it, as in
+        # a fallback. That literal is what was committed, so it is the value
+        # that must be masked and reported.
+        region = line[match.end("name") :]
+        if ENV_READ_HEAD.match(region):
+            literal = _literal_secret_after(region)
+            if literal is None:
+                continue
+            value = literal
+        elif not looks_random(value):
             continue
         if _already_claimed(value, claimed):
             continue
@@ -282,7 +358,53 @@ def _scan_line(line: str, is_env_file: bool) -> list[SecretCandidate]:
                 stable_token=name.lower(),
             )
         )
+    # A quoted secret sitting in the rest of a secret-named assignment that the
+    # pattern above could not capture, such as a fallback beside a call. The
+    # literal is what was committed, so it is still reported. A value already
+    # claimed above is skipped, so one line never gains a second copy of a
+    # finding.
+    for match in NAMED_ASSIGNMENT.finditer(line):
+        name = match.group("name")
+        if not _name_is_secret(name):
+            continue
+        literal = _literal_secret_after(line[match.end() :])
+        if literal is None or _already_claimed(literal, claimed):
+            continue
+        claimed.append(literal)
+        candidates.append(
+            SecretCandidate(
+                rule="hardcoded-secret",
+                severity=Severity.HIGH,
+                line_number=0,
+                secret=literal,
+                stable_token=name.lower(),
+            )
+        )
     return candidates
+
+
+def _literal_secret_after(rest: str) -> str | None:
+    """A secret-shaped literal still sitting in the rest of an expression.
+
+    ``None`` means the expression holds nothing but the environment read, which
+    is what the fix for this rule looks like.
+    """
+    for token in LITERAL_IN_EXPRESSION.findall(rest):
+        if not _is_placeholder(token) and looks_random(token):
+            return token
+    return None
+
+
+def _is_code_reference(value: str) -> bool:
+    """True when an unquoted right-hand side is code, not a written-out value.
+
+    This only ever applies to a value with no quotes in it. A bare word that
+    could be a secret is still reported, so the check never hides a real
+    committed secret.
+    """
+    if '"' in value or "'" in value:
+        return False
+    return bool(CODE_ACCESSOR.search(value) or CODE_OPERATOR.search(value))
 
 
 def _already_claimed(value: str, claimed: list[str]) -> bool:

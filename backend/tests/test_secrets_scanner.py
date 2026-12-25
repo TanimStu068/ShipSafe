@@ -323,3 +323,170 @@ def test_no_secret_in_api_response(logged_in, tmp_path: Path) -> None:
         assert secret not in body
     assert REDACTED in body
     assert response.json()["verdict"] == "Do not ship"
+
+
+# --- Reading a secret from the environment is the fix, not a violation ------
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "const STUDENT_TOKEN = process.env.STUDENT_TOKEN;",
+        "const STUDENT_TOKEN = process.env.STUDENT_TOKEN ?? '';",
+        'const STUDENT_TOKEN = process.env["STUDENT_TOKEN"];',
+        'const TOKEN = Deno.env.get("TOKEN");',
+        "const TOKEN = import.meta.env.VITE_TOKEN;",
+        'PASSWORD = os.environ["PASSWORD"]',
+        'PASSWORD = os.environ.get("PASSWORD")',
+        'password = os.getenv("PASSWORD")',
+        'password = getenv("PASSWORD")',
+        'const TOKEN = env["TOKEN"];',
+        "const TOKEN = secrets.token;",
+        'const TOKEN = vault.read("token");',
+    ],
+)
+def test_reading_a_secret_from_the_environment_is_not_a_finding(line: str) -> None:
+    """Otherwise no fix for the rule could ever pass its own rescan.
+
+    Rewriting ``const TOKEN = "a-real-secret"`` to
+    ``const TOKEN = process.env.TOKEN`` must remove the finding rather than
+    introduce a new one.
+    """
+    assert scan_secrets([("app/config.ts", line)]) == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f'const STUDENT_TOKEN = "{FAKE_PASSWORD}";',
+        "const STUDENT_TOKEN = aB3xK9mQ2wZ7pL4nR8tY1vC6;",
+        f'const API_KEY = "{FAKE_AWS_KEY}";',
+    ],
+)
+def test_a_real_secret_literal_is_still_reported(line: str) -> None:
+    """The environment exemption must not weaken the rule.
+
+    A literal, and a bare random word that could be one, are still reported.
+    """
+    findings = scan_secrets([("app/config.ts", line)])
+    assert findings, f"a real secret must still be reported: {line}"
+
+
+def test_fixing_a_hardcoded_secret_by_reading_the_environment_passes_its_rescan() -> None:
+    """End to end: the fixed line removes the finding and adds no new one."""
+    from app.fixes import _new_findings
+
+    original = f'const STUDENT_TOKEN = "{FAKE_PASSWORD}";\nconst OTHER = 1;\n'
+    fixed = "const STUDENT_TOKEN = process.env.STUDENT_TOKEN ?? '';\nconst OTHER = 1;\n"
+
+    def tree(text: str) -> SourceTree:
+        return SourceTree(
+            source="zip", files=[SourceFile(path="app/config.ts", text=text)]
+        )
+
+    before = run_scanners(tree(original))
+    after = run_scanners(tree(fixed))
+
+    assert before.findings, "the hard-coded secret must be reported before the fix"
+    assert not _new_findings(before.findings, after.findings), (
+        "reading the secret from the environment must not introduce a new finding"
+    )
+
+
+# --- A fallback literal beside an environment read is still a secret -------
+
+
+FALLBACK_SECRET = "".join(("aB3xQ9zLm", "N7pRt2WvY4", "kJd6Hf8Gs1", "Eu5"))
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f'const STUDENT_TOKEN = process.env.STUDENT_TOKEN ?? "{FALLBACK_SECRET}";',
+        f'const STUDENT_TOKEN = process.env.STUDENT_TOKEN || "{FALLBACK_SECRET}";',
+        f'const STUDENT_TOKEN = getenv("X") or "{FALLBACK_SECRET}";',
+        f'const STUDENT_TOKEN = secrets.token_hex(32) ?? "{FALLBACK_SECRET}";',
+        f'const STUDENT_TOKEN = os.environ.get("T", "{FALLBACK_SECRET}");',
+    ],
+)
+def test_a_fallback_literal_beside_an_environment_read_is_still_reported(line: str) -> None:
+    """Reading the environment is the fix only when nothing is left beside it.
+
+    ``process.env.TOKEN ?? "a-real-secret"`` still commits the secret, so the
+    exemption for an environment read must not swallow it.
+    """
+    findings = scan_secrets([("app/config.ts", line)])
+    assert findings, f"a fallback secret must still be reported: {line}"
+    assert FALLBACK_SECRET not in findings[0].masked_snippet
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "const STUDENT_TOKEN = process.env.STUDENT_TOKEN ?? '';",
+        'const STUDENT_TOKEN = process.env.STUDENT_TOKEN ?? "changeme";',
+        'const STUDENT_TOKEN = os.environ.get("STUDENT_TOKEN", "");',
+    ],
+)
+def test_an_environment_read_with_a_harmless_fallback_is_not_a_finding(line: str) -> None:
+    assert scan_secrets([("app/config.ts", line)]) == []
+
+
+def test_one_line_reports_a_fallback_secret_only_once() -> None:
+    """The same committed value must not become two findings on one line."""
+    line = f'const STUDENT_TOKEN = process.env.STUDENT_TOKEN ?? "{FALLBACK_SECRET}";'
+    findings = scan_secrets([("app/config.ts", line)])
+    assert len(findings) == 1
+
+
+# --- A right-hand side that is code is not a committed secret ---------------
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "token: z.string().min(1),",
+        "inputTokens: z.number().int(),",
+        "studentToken: config.studentToken,",
+        "secrets: z.array(secretSchema),",
+        "prompt_tokens: z.number(),",
+        "tokenSource: settings.tokenSource,",
+        "const token = headerToken === null",
+        "const token = headerToken ?? null",
+        'const token = env["LABLENS_STUDENT_TOKEN"] ?? undefined',
+    ],
+)
+def test_a_code_reference_is_not_a_hardcoded_secret(line: str) -> None:
+    """A schema, a member read or a comparison commits no value.
+
+    ``inputTokens: z.number().int()`` names something that holds a token count;
+    nothing secret is written on that line. Reporting these filled a report with
+    findings that no fix could ever remove.
+    """
+    assert scan_secrets([("app/types.ts", line)]) == []
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        FAKE_PASSWORD,
+        FAKE_AWS_KEY,
+        FAKE_GITHUB_TOKEN,
+        FALLBACK_SECRET,
+        "Xq7Zp2Lm9Vt4Rb8Nk3Wc6Yh1Ds5Gf0Ja2Pe7Ui4Ol8Qz1",
+        "npm_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789",
+    ],
+)
+def test_a_real_secret_is_still_reported_after_the_code_reference_check(
+    value: str,
+) -> None:
+    """The exemption only applies to unquoted code, never to a written value."""
+    findings = scan_secrets([("app/config.ts", f'const API_KEY = "{value}";\n')])
+    assert findings, f"a real secret must still be reported: {value}"
+    assert value not in findings[0].masked_snippet
+
+
+def test_a_bare_random_word_that_could_be_a_secret_is_still_reported() -> None:
+    """A bare value with no quotes is still examined, as before."""
+    findings = scan_secrets([("app/config.py", f"TOKEN = {FAKE_PASSWORD}\n")])
+    assert findings

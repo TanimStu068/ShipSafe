@@ -10,6 +10,7 @@
 // exists to be read by Semgrep.
 
 const { exec, execFile, execSync } = require("child_process");
+const child_process = require("child_process");
 const https = require("https");
 const cors = require("cors");
 
@@ -56,12 +57,28 @@ function shell(path) {
   exec("ls " + path);
   // ruleid: js-shell-command
   execSync("ls " + path);
+  // ruleid: js-shell-command
+  child_process.exec("ls " + path);
+  // ruleid: js-shell-command
+  child_process.execSync("ls " + path);
   // ok: js-shell-command
   execFile("ls", [path]);
   // ok: js-shell-command
   execFileSync("ls", [path]);
   // ok: js-shell-command
   run("ls", [path]);
+}
+
+// A regular expression and a SQL driver both have an `exec` method, and
+// neither runs a shell. The rule must not report them.
+function notShell(pattern, text, db) {
+  // ok: js-shell-command
+  return pattern.exec(text);
+}
+
+function notShellEither(db, statement) {
+  // ok: js-shell-command
+  db.exec(statement);
 }
 
 function transport(url, res) {

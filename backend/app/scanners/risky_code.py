@@ -49,6 +49,13 @@ SCANNED_SUFFIXES = frozenset(
     {".py", ".pyi", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"}
 )
 
+# TypeScript extensions Semgrep's experimental engine skips without a word. It
+# reports them as not scanned, which would make ShipSafe mark the whole scanner
+# failed for a project that has nothing wrong with it. They are written into
+# ShipSafe's own temporary directory under a `.ts` name and mapped back to their
+# real path, so only the name changes - the bytes are the scanned file's own.
+REWRITTEN_SUFFIXES = frozenset({".d.ts", ".mts", ".cts"})
+
 MAX_SCANNED_FILES = 5000
 MAX_SEMGREP_SECONDS = 45
 MAX_SNIPPET_LINES = 4000
@@ -78,6 +85,9 @@ class RiskyCodeUnavailable(Exception):
 class RiskyCodeOutcome:
     findings: list[Finding] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    # ShipSafe's own one-line reason the scanner could not check everything, or
+    # None when it did. Never text from the scanned project or from Semgrep.
+    failure_reason: str | None = None
     scanned_files: int = 0
     unparsed_files: int = 0
     # Files the rules read completely, and files they did not. The comparison
@@ -146,18 +156,38 @@ def scan_risky_code(
         root = workdir / "target"
         root.mkdir()
         written: list[str] = []
+        # Semgrep reads the path it is given to pick a language, and its
+        # experimental engine has no language for `.d.ts`, `.mts` or `.cts`. It
+        # reports those files as not scanned, which would make ShipSafe mark
+        # the whole scanner failed for a project that has nothing wrong with
+        # it. All three are TypeScript, so the file is written into ShipSafe's
+        # own temporary directory under a `.ts` name and mapped back to its
+        # real path here. Only the name changes: the bytes are the scanned
+        # file's own.
+        originals: dict[str, str] = {}
+        claimed: set[str] = set()
         for path, text in targets:
             destination = root / path
             if not _is_inside(root, destination):
                 continue
+            if _needs_a_typescript_name(destination):
+                destination = _typescript_name_for(destination, claimed)
+            claimed.add(str(destination))
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_text(text, encoding="utf-8", errors="replace")
             written.append(str(destination))
+            originals[str(destination)] = path
         document = _run_semgrep(executable, root, written)
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
 
-    outcome = _build_outcome(targets, document, written)
+    outcome = _build_outcome(targets, document, written, originals)
+    if outcome.incomplete:
+        unread = len(outcome.unchecked_files)
+        outcome.failure_reason = (
+            f"{unread} file{'' if unread == 1 else 's'} could not be parsed, "
+            "so part of the code was not checked."
+        )
     if coverage is not None:
         coverage.checked_files.update(outcome.checked_files)
         coverage.unchecked_files.update(outcome.unchecked_files)
@@ -170,6 +200,32 @@ def _is_inside(root: Path, candidate: Path) -> bool:
     except ValueError:
         return False
     return True
+
+
+def _needs_a_typescript_name(path: Path) -> bool:
+    """True when Semgrep would skip this file because of its extension."""
+    name = path.name.lower()
+    return any(name.endswith(suffix) for suffix in REWRITTEN_SUFFIXES)
+
+
+def _typescript_name_for(path: Path, claimed: set[str]) -> Path:
+    """A `.ts` path inside the same directory, never already taken.
+
+    The name is derived from the original and made unique, so a project that
+    really has both ``db.ts`` and ``db.mts`` gets two separate files rather
+    than one overwriting the other.
+    """
+    stem = path.name
+    for suffix in sorted(REWRITTEN_SUFFIXES, key=len, reverse=True):
+        if stem.lower().endswith(suffix):
+            stem = stem[: -len(suffix)]
+            break
+    candidate = path.with_name(f"{stem}__shipsafe__.ts")
+    counter = 2
+    while str(candidate) in claimed:
+        candidate = path.with_name(f"{stem}__shipsafe{counter}__.ts")
+        counter += 1
+    return candidate
 
 
 def _run_semgrep(
@@ -245,6 +301,7 @@ def _build_outcome(
     targets: list[tuple[str, str]],
     document: dict[str, object],
     written: list[str],
+    originals: dict[str, str],
 ) -> RiskyCodeOutcome:
     texts = dict(targets)
     outcome = RiskyCodeOutcome()
@@ -256,7 +313,7 @@ def _build_outcome(
     scanned = reported.get("scanned") if isinstance(reported, dict) else None
     scanned_set = {item for item in scanned or [] if isinstance(item, str)}
     for absolute in written:
-        relative = _relative_path(absolute)
+        relative = _original_path(absolute, originals)
         if relative is None:
             continue
         if absolute in scanned_set:
@@ -274,7 +331,7 @@ def _build_outcome(
         path = entry.get("path")
         if not isinstance(path, str) or not path:
             continue
-        relative = _relative_path(path)
+        relative = _original_path(path, originals)
         if relative is None:
             # Semgrep reports an error outside the scan directory. That is a
             # problem with the run itself, not with the scanned code.
@@ -293,7 +350,7 @@ def _build_outcome(
     for match in document.get("results") or []:
         if not isinstance(match, dict):
             continue
-        finding = _finding_from_match(match, texts)
+        finding = _finding_from_match(match, texts, originals)
         if finding is None:
             continue
         key = (finding.file, finding.rule, finding.line)
@@ -311,7 +368,7 @@ def _build_outcome(
 
 
 def _finding_from_match(
-    match: dict[str, object], texts: dict[str, str]
+    match: dict[str, object], texts: dict[str, str], originals: dict[str, str]
 ) -> Finding | None:
     rule = match.get("check_id")
     path = match.get("path")
@@ -324,7 +381,7 @@ def _finding_from_match(
     line = start.get("line")
     if not isinstance(line, int) or line < 1:
         return None
-    relative = _relative_path(path)
+    relative = _original_path(path, originals)
     if relative is None:
         return None
 
@@ -365,6 +422,13 @@ def _relative_path(raw: str) -> str | None:
         return None
     relative = raw[index + len(marker) :]
     return relative or None
+
+
+def _original_path(raw: str, originals: dict[str, str]) -> str | None:
+    """The scanned project's own path for a path inside the scan directory."""
+    if raw in originals:
+        return originals[raw]
+    return _relative_path(raw)
 
 
 def _snippet(text: str, line: int, path: str, rule: str) -> str:

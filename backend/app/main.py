@@ -62,6 +62,7 @@ from .db import ScanStore
 from .compare import compare_scans
 from .demo import DemoUnavailable, generate_demo_tree, is_demo_source
 from .explanations import LANGUAGES, normalise_language, rule_help
+from .prompts import build_finding_prompt
 from .fetch import (
     STAGE_CONNECT,
     STAGE_FETCH,
@@ -656,6 +657,27 @@ def create_app() -> FastAPI:
         app.state.ai_consent.acknowledge(session)
         return {"status": "acknowledged"}
 
+    @app.get(f"{API_PREFIX}/findings/{{finding_id}}/prompt")
+    def finding_prompt(finding_id: str, request: Request) -> dict[str, str]:
+        """The one prompt ShipSafe writes for this finding.
+
+        The Finding screen shows this text to copy, and ``Fix with AI`` gives
+        the agent the very same text, so what the reader copies and what the
+        agent is asked to do cannot drift apart.
+
+        The finding is read from the database by id, so nothing a client sends
+        is ever used to build it, and the snippet is masked again while the
+        prompt is built. No model is involved, so this needs no notice, no
+        model budget and no rate limit.
+        """
+        require_login(request, load_settings(), sessions)
+        record = store.get_finding(finding_id)
+        if record is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Finding not found."
+            )
+        return {"prompt": build_finding_prompt(record)}
+
     @app.post(f"{API_PREFIX}/findings/{{finding_id}}/fix")
     def generate_finding_fix(finding_id: str, request: Request) -> dict[str, object]:
         """Offer a candidate patch for one stored finding, or say why not.
@@ -1089,6 +1111,7 @@ def _store_scan(
         skipped_files=result.skipped_files,
         notes=result.notes,
         coverage=result.coverage,
+        scanner_failures=result.scanner_failures,
     )
     record = store.get_scan(scan_id)
     if record is None:  # pragma: no cover - the row was just written

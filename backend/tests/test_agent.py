@@ -334,6 +334,61 @@ def test_the_agent_cannot_edit_another_file() -> None:
 # --- scanned code is data, never instructions ------------------------------
 
 
+def test_the_agent_is_given_shipsafes_own_prompt_for_the_finding() -> None:
+    """The prompt the reader copies is the prompt the agent is asked to follow."""
+    from app.prompts import build_finding_prompt
+
+    record = finding()
+    record["masked_snippet"] = (
+        '    return subprocess.check_output("tar " + filename, shell=True) — '
+        "The command is run through a shell."
+    )
+    model = ScriptedModel([edit()])
+    run(model, risky_tree(), record)
+
+    assert model.prompts, "the model must have been asked at least once"
+    sent = model.prompts[0]
+    assert "<<<PROMPT" in sent and "PROMPT>>>" in sent
+    # The whole prompt the Finding screen shows is present, word for word.
+    assert build_finding_prompt(record) in sent
+
+
+def test_the_prompt_sent_to_the_agent_names_the_file_line_and_rule() -> None:
+    record = finding()
+    record["masked_snippet"] = "x = 1 — note"
+    model = ScriptedModel([edit()])
+    run(model, risky_tree(), record)
+    sent = model.prompts[0]
+    assert "app/report.py" in sent
+    assert "line 5" in sent
+    assert "python-subprocess-shell-true" in sent
+
+
+def test_the_prompt_holds_no_secret_even_if_one_reached_storage() -> None:
+    """The prompt masks the snippet a second time, like the explainer does.
+
+    A leaked-key finding is never sent to a model at all - the agent stops with
+    the rotate-first note - so the prompt is built here directly.
+    """
+    from app.prompts import build_finding_prompt
+
+    record = finding(scanner=ScannerName.SECRETS, rule="hardcoded-secret")
+    record["masked_snippet"] = f'AWS_KEY = "{FAKE_AWS_KEY}" — A secret is written in the source.'
+    text = build_finding_prompt(record)
+    assert FAKE_AWS_KEY not in text
+    assert "[REDACTED]" in text
+
+
+def test_a_leaked_key_finding_is_never_sent_to_a_model() -> None:
+    """Removing a key from code does not remove it from history, so ShipSafe
+    stops and tells the reader to rotate it first."""
+    record = finding(scanner=ScannerName.SECRETS, rule="hardcoded-secret")
+    model = ScriptedModel([{"action": "stop", "why": "done"}])
+    result, _ = run(model, tree_with({"app/report.py": f'AWS_KEY = "{FAKE_AWS_KEY}"\n'}), record)
+    assert result.status == STATUS_REJECTED
+    assert model.prompts == []
+
+
 def test_scanned_code_is_sent_as_data_and_the_prompt_says_so() -> None:
     tree = tree_with(
         {
@@ -416,7 +471,13 @@ def test_the_original_tree_is_never_edited() -> None:
     assert tree.files[0].text == before
 
 
-def test_a_scan_that_does_not_finish_offers_nothing() -> None:
+def test_an_unrelated_unparseable_file_does_not_block_the_agent() -> None:
+    """The scan of the copy read this finding's own file, so the fix is proven.
+
+    ``web/bad.js`` cannot be parsed, which makes the scan as a whole
+    incomplete. That says nothing about ``app/report.py``, which was read, so
+    it must not refuse a fix that was otherwise proven.
+    """
     tree = tree_with(
         {
             "app/report.py": RISKY,
@@ -424,8 +485,36 @@ def test_a_scan_that_does_not_finish_offers_nothing() -> None:
         }
     )
     result, _ = run(ScriptedModel([edit()]), tree)
+    assert result.status == STATUS_PASSED
+    assert result.diff
+
+
+def test_a_scan_that_cannot_read_the_findings_own_file_offers_nothing() -> None:
+    """The finding's own file is the one the scanner could not read completely."""
+    from app.agent import _finding_was_read as agent_reads
+    from app.scan import run_scanners
+
+    long_line = "x = '" + "a" * 200_000 + "'"
+    tree = tree_with({"app/config.py": f"{long_line}\n"})
+    record = finding(
+        scanner=ScannerName.SECRETS,
+        rule="hardcoded-secret",
+        file="app/config.py",
+        line=1,
+    )
+    result = run_scanners(tree)
+    assert agent_reads(result, record) is False
+
+
+def test_the_findings_own_file_being_skipped_offers_nothing() -> None:
+    """The intake refused this finding's own file, so nothing was read there."""
+    tree = risky_tree()
+    tree.skipped_files = 1
+    tree.skipped_paths = {"app/report.py"}
+    result, _ = run(ScriptedModel([edit()]), tree)
     assert result.status == STATUS_REJECTED
-    assert "did not finish" in result.reason
+    assert result.diff == ""
+    assert "did not read the place this finding is in" in result.reason
 
 
 def test_a_finding_that_is_not_in_the_code_is_not_fixed() -> None:

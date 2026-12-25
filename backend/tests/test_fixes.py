@@ -407,10 +407,45 @@ def test_javascript_that_does_not_parse_is_refused() -> None:
     assert "does not parse as JavaScript" in str(raised.value)
 
 
+def test_typescript_that_parses_is_accepted() -> None:
+    assert check_syntax("web/app.ts", "const x: number = 1\n") == "tsc-nocheck"
+
+
+def test_typescript_that_does_not_parse_is_refused() -> None:
+    with pytest.raises(FixUnavailable) as raised:
+        check_syntax("web/app.ts", "const x: number = ;\n")
+    assert "does not parse as TypeScript" in str(raised.value)
+
+
+def test_tsx_that_parses_is_accepted_and_broken_tsx_is_refused() -> None:
+    assert check_syntax("web/A.tsx", "export const A = () => <div>{1}</div>;\n") == "tsc-nocheck"
+    with pytest.raises(FixUnavailable):
+        check_syntax("web/A.tsx", "export const A = () => <div>{1};\n")
+
+
+def test_a_typescript_type_error_is_not_read_as_a_syntax_error() -> None:
+    """``--noCheck`` keeps the run to parsing, so a real project's type errors
+    never block a fix that is syntactically fine."""
+    assert check_syntax("web/app.ts", 'const x: number = "not a number";\n') == "tsc-nocheck"
+
+
 def test_a_file_kind_shipsafe_cannot_parse_is_refused() -> None:
     with pytest.raises(FixUnavailable) as raised:
-        check_syntax("web/app.ts", "const x: number = 1\n")
+        check_syntax("cmd/main.go", "package main\n")
     assert "no syntax checker" in str(raised.value)
+
+
+def test_typescript_is_refused_when_no_checker_is_installed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without a working checker ShipSafe refuses rather than passing a file unchecked."""
+    import app.fixes as fixes_module
+
+    monkeypatch.setenv("SHIPSAFE_TSC_BIN", "/nonexistent/tsc")
+    monkeypatch.setattr(fixes_module, "_tsc_state", None)
+    with pytest.raises(FixUnavailable) as raised:
+        check_syntax("web/app.ts", "const x: number = 1\n")
+    assert "No TypeScript syntax checker is available" in str(raised.value)
 
 
 def test_the_syntax_check_never_runs_the_file(tmp_path: Path) -> None:
@@ -494,8 +529,13 @@ def test_a_finding_that_is_not_in_the_code_is_not_fixed() -> None:
     assert "not in the code ShipSafe just read" in result.reason
 
 
-def test_a_rescan_that_does_not_finish_offers_nothing() -> None:
-    """A file Semgrep cannot parse makes the scan incomplete, so nothing is proven."""
+def test_an_unrelated_unparseable_file_does_not_block_a_fix() -> None:
+    """The rescan read this finding's own file, so the fix is proven.
+
+    ``web/bad.js`` cannot be parsed, which makes the scan as a whole incomplete.
+    That says nothing about ``app/report.py``, which the scanner did read, so it
+    must not refuse a fix that was otherwise proven.
+    """
     tree = tree_with(
         {
             "app/report.py": RISKY,
@@ -503,17 +543,57 @@ def test_a_rescan_that_does_not_finish_offers_nothing() -> None:
         }
     )
     result = run(tree, finding(), ModelTransport([FIXED_LINE]))
-    assert result.status == STATUS_REJECTED
-    assert "did not finish" in result.reason
+    assert result.status == STATUS_PASSED
+    assert result.diff
 
 
-def test_a_skipped_file_offers_nothing() -> None:
+def test_a_rescan_that_cannot_read_the_findings_own_file_offers_nothing() -> None:
+    """The finding's own file is the one the scanner could not read completely.
+
+    A line longer than the secrets scanner will examine leaves the file only
+    partly read, so nothing is known about a finding in it.
+    """
+    from app.fixes import _finding_was_read
+    from app.scan import run_scanners
+
+    long_line = "x = '" + "a" * 200_000 + "'"
+    tree = tree_with({"app/config.py": f"{long_line}\n"})
+    record = finding(scanner=ScannerName.SECRETS, rule="hardcoded-secret", file="app/config.py", line=1)
+    result = run_scanners(tree)
+    assert _finding_was_read(result, record) is False
+
+
+def test_a_skipped_file_elsewhere_does_not_block_a_fix() -> None:
+    """A file the intake refused elsewhere cannot speak about this finding's file."""
     tree = risky_tree()
     tree.skipped_files = 1
     tree.skipped_paths = {"app/other.py"}
     result = run(tree, finding(), ModelTransport([FIXED_LINE]))
+    assert result.status == STATUS_PASSED
+
+
+def test_the_findings_own_file_being_skipped_offers_nothing() -> None:
+    """The intake refused this finding's own file, so nothing was read there."""
+    tree = risky_tree()
+    tree.skipped_files = 1
+    tree.skipped_paths = {"app/report.py"}
+    result = run(tree, finding(), ModelTransport([FIXED_LINE]))
     assert result.status == STATUS_REJECTED
-    assert "did not finish" in result.reason
+    assert result.diff == ""
+    assert "did not read the place this finding is in" in result.reason
+
+
+def test_a_change_that_stops_the_scanner_reading_the_file_offers_nothing() -> None:
+    """The change itself broke the file, so the rescan could not read it.
+
+    ``app/report.py`` parsed before the change and does not parse after it, so
+    the scanner that had looked at it lost its view. Nothing may be claimed.
+    """
+    tree = tree_with({"app/report.py": RISKY, "web/bad.js": "const = ;\nfunction (\n"})
+    # Replaces line 5 with a line that stops the Python file parsing.
+    result = run(tree, finding(), ModelTransport(["    return subprocess.check_output("]))
+    assert result.status == STATUS_REJECTED
+    assert result.diff == ""
 
 
 def test_a_patch_that_would_carry_a_secret_is_not_offered() -> None:

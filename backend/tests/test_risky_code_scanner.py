@@ -483,3 +483,57 @@ def test_a_file_semgrep_did_not_scan_makes_the_outcome_incomplete(monkeypatch) -
     outcome = scan_risky_code([("app.py", "print('hello')\n")])
     assert outcome.incomplete is True
     assert any("was not checked" in note for note in outcome.notes)
+
+
+@needs_semgrep
+def test_typescript_declaration_and_module_files_are_read() -> None:
+    """``.d.ts``, ``.mts`` and ``.cts`` must reach Semgrep.
+
+    ``--experimental`` makes Semgrep skip all three silently and report them as
+    not scanned, which forced ShipSafe to mark the whole scanner failed for a
+    project that had nothing wrong with it.
+    """
+    files = [
+        ("src/vite-env.d.ts", 'declare module "x" { export const a: string }\n'),
+        ("src/types.d.ts", "declare const y: number;\n"),
+        ("src/m.mts", 'import { exec } from "node:child_process";\nexec("ls");\n'),
+        ("src/c.cts", 'import { exec } from "node:child_process";\nexec("ls");\n'),
+    ]
+    outcome = _scan(files)
+    assert not outcome.incomplete
+    assert outcome.unchecked_files == set()
+    assert outcome.scanned_files == len(files)
+    assert {item.file for item in _rules(outcome.findings, "js-shell-command")} == {
+        "src/m.mts",
+        "src/c.cts",
+    }
+
+
+@needs_semgrep
+def test_a_regular_expression_exec_is_not_a_shell_command() -> None:
+    outcome = _scan(
+        [("src/parse.ts", "export const first = (re: RegExp, s: string) => re.exec(s);\n")]
+    )
+    assert _rules(outcome.findings, "js-shell-command") == []
+
+
+@needs_semgrep
+def test_a_sql_driver_exec_is_not_a_shell_command() -> None:
+    outcome = _scan(
+        [("src/db.ts", "export function run(db: any, sql: string) { db.exec(sql); }\n")]
+    )
+    assert _rules(outcome.findings, "js-shell-command") == []
+
+
+@needs_semgrep
+def test_a_child_process_receiver_is_still_a_shell_command() -> None:
+    outcome = _scan(
+        [
+            (
+                "src/run.ts",
+                'import * as child_process from "child_process";\n'
+                'child_process.exec("ls");\n',
+            )
+        ]
+    )
+    assert len(_rules(outcome.findings, "js-shell-command")) == 1

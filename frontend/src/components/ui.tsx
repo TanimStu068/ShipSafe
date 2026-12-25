@@ -1,7 +1,13 @@
 /** Small shared pieces: state blocks and badges. Colours are blueprint section 6. */
 
 import type { ReactNode } from "react";
-import type { JobState, ScannerName, ScannerState, Severity } from "../api";
+import type {
+  FileKind,
+  JobState,
+  ScannerName,
+  ScannerState,
+  Severity,
+} from "../api";
 
 /** Colours used across the app, named after the blueprint. */
 export const COLOUR = {
@@ -234,19 +240,60 @@ export function ScannerBadge({ scanner }: { scanner: ScannerName }) {
 export function ScannerStateRow({
   scanner,
   state,
+  reason,
+  action,
 }: {
   scanner: ScannerName;
   state: ScannerState | JobState;
+  /** ShipSafe's own one-line reason this scanner did not finish. */
+  reason?: string;
+  /** What to offer when it failed, such as a Retry button. */
+  action?: ReactNode;
 }) {
   const view = describeState(state);
   return (
-    <li className="flex flex-wrap items-center justify-between gap-2 border-b border-[#22304D] py-3 last:border-b-0">
-      <span>{SCANNER_LABEL[scanner]}</span>
-      <span className="font-semibold" style={{ color: view.colour }}>
-        <StateIcon icon={view.icon} spinning={view.spinning} />
-        {view.label}
-      </span>
+    <li className="flex flex-col gap-2 border-b border-[#22304D] py-3 last:border-b-0">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span>{SCANNER_LABEL[scanner]}</span>
+        <span className="font-semibold" style={{ color: view.colour }}>
+          <StateIcon icon={view.icon} spinning={view.spinning} />
+          {view.label}
+        </span>
+      </div>
+      {reason && (
+        <p className="text-sm text-[#9FB0CC]">
+          {reason}
+          {action && <span className="ml-2 inline-block">{action}</span>}
+        </p>
+      )}
     </li>
+  );
+}
+
+/** A label beside a finding saying the file looks like test or example data.
+ *
+ * The finding stays exactly as it is: this only tells the reader why a
+ * repository can report a long list of secrets in a corpus or a test fixture.
+ */
+export function FileKindBadge({ kind }: { kind?: FileKind }) {
+  if (kind !== "test" && kind !== "example") return null;
+  return (
+    <span className="rounded-md border border-[#22304D] px-2 py-0.5 text-sm text-[#9FB0CC]">
+      {kind === "test" ? "Likely test data" : "Likely example data"}
+    </span>
+  );
+}
+
+/** "Results are incomplete", shown next to the verdict when a scanner failed. */
+export function IncompleteBadge() {
+  return (
+    <span
+      className="inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-sm font-semibold"
+      style={{ borderColor: COLOUR.amber, color: COLOUR.amber }}
+    >
+      <span aria-hidden="true">!</span>
+      Results are incomplete
+    </span>
   );
 }
 

@@ -471,3 +471,87 @@ def test_transport_caps_the_response_size() -> None:
     finally:
         urllib.request.urlopen = original
     assert MAX_RESPONSE_BYTES > 0
+
+
+# --- npm packages whose document is larger than the response cap ------------
+
+
+def _oversized_then_small_routes(
+    tags: dict[str, object] | None = None,
+    version_document: dict[str, object] | None = None,
+    version_status: int = 200,
+) -> dict[str, object]:
+    """Routes where the package document is too large but the small ones answer."""
+    tags = tags if tags is not None else {"latest": "2.0.0"}
+    version_document = (
+        version_document if version_document is not None else {"name": "big", "version": "1.0.0"}
+    )
+
+    def answer(url: str, headers: dict[str, str] | None) -> tuple[int, object]:
+        if "/dist-tags" in url:
+            return 200, tags
+        # Any single-version URL answers with the recorded version document, so
+        # the same helper covers "the version exists" and "it does not".
+        return version_status, version_document
+
+    return {"registry.npmjs.org": answer}
+
+
+def test_a_document_larger_than_the_cap_is_read_from_the_small_endpoints() -> None:
+    class TooLarge(RecordingTransport):
+        def get_json(self, url, headers=None, timeout=8.0):
+            if "/dist-tags" in url or url.count("/") > 3:
+                return super().get_json(url, headers, timeout)
+            self.calls.append({"method": "GET", "url": url, "headers": headers or {}, "timeout": timeout})
+            raise ResponseTooLarge("the response was larger than the limit")
+
+    transport = TooLarge(_oversized_then_small_routes())
+    record = NpmRegistry(transport=transport, cache=TimedCache()).lookup("big", "1.0.0")
+
+    assert record.found is True
+    assert record.latest_version == "2.0.0"
+    assert record.version_exists is True
+    # The dates live only in the oversized document, so they stay unknown.
+    assert record.first_published is None
+    assert record.details_known is False
+
+
+def test_an_oversized_document_still_reports_a_missing_version() -> None:
+    class TooLarge(RecordingTransport):
+        def get_json(self, url, headers=None, timeout=8.0):
+            if "/dist-tags" in url or url.count("/") > 3:
+                return super().get_json(url, headers, timeout)
+            self.calls.append({"method": "GET", "url": url, "headers": headers or {}, "timeout": timeout})
+            raise ResponseTooLarge("the response was larger than the limit")
+
+    transport = TooLarge(_oversized_then_small_routes(version_status=404))
+    record = NpmRegistry(transport=transport, cache=TimedCache()).lookup("big", "9.9.9")
+    assert record.found is True
+    assert record.version_exists is False
+
+
+def test_an_oversized_document_still_detects_an_install_script() -> None:
+    class TooLarge(RecordingTransport):
+        def get_json(self, url, headers=None, timeout=8.0):
+            if "/dist-tags" in url or url.count("/") > 3:
+                return super().get_json(url, headers, timeout)
+            self.calls.append({"method": "GET", "url": url, "headers": headers or {}, "timeout": timeout})
+            raise ResponseTooLarge("the response was larger than the limit")
+
+    document = {"name": "big", "version": "1.0.0", "scripts": {"postinstall": "node i.js"}}
+    transport = TooLarge(_oversized_then_small_routes(version_document=document))
+    record = NpmRegistry(transport=transport, cache=TimedCache()).lookup("big", "1.0.0")
+    assert record.has_install_script is True
+
+
+def test_an_oversized_document_for_an_unknown_package_is_not_found() -> None:
+    class TooLarge(RecordingTransport):
+        def get_json(self, url, headers=None, timeout=8.0):
+            if "/dist-tags" in url:
+                return 404, None
+            self.calls.append({"method": "GET", "url": url, "headers": headers or {}, "timeout": timeout})
+            raise ResponseTooLarge("the response was larger than the limit")
+
+    transport = TooLarge({"registry.npmjs.org": (404, None)})
+    record = NpmRegistry(transport=transport, cache=TimedCache()).lookup("nope")
+    assert record.found is False

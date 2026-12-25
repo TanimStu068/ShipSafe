@@ -245,7 +245,32 @@ test.describe("ShipSafe screens", () => {
     await expect(page.getByText("Scan incomplete").first()).toBeVisible();
     await expect(page.getByRole("img", { name: /Traffic light: Grey/ })).toBeVisible();
     await expect(page.getByText("Failed").first()).toBeVisible();
-    await expect(page.getByText(/could not be parsed/)).toBeVisible();
+    // The reason is shown inside the scanner row, next to the Retry action.
+    const scanners = page.getByRole("list", { name: "Scanner results" });
+    await expect(scanners.getByText(/could not be parsed/)).toBeVisible();
+  });
+
+  test("A failed scanner shows a short reason, a Retry and an incomplete label", async ({
+    page,
+  }) => {
+    await scanAndOpenReport(page, unparseableZip());
+
+    // The verdict panel says the results are incomplete.
+    await expect(page.getByText("Results are incomplete")).toBeVisible();
+    await expect(
+      page.getByText("A scanner did not finish, so this report does not cover everything."),
+    ).toBeVisible();
+
+    // The reason sits in the scanner row, with a Retry beside it.
+    const scanners = page.getByRole("list", { name: "Scanner results" });
+    const row = scanners.getByRole("listitem").filter({ hasText: "Risky code" });
+    await expect(row.getByText(/could not be parsed/)).toBeVisible();
+    // This scan was an uploaded ZIP, which cannot be fetched again, so no
+    // Retry button is offered and the screen says what to do instead.
+    await expect(row.getByRole("button", { name: "Retry" })).toHaveCount(0);
+    await expect(
+      page.getByText("An uploaded ZIP cannot be fetched again, so upload it again to retry."),
+    ).toBeVisible();
   });
 
   test("Finding shows file, line, masked snippet, why, fix and a prompt", async ({ page }) => {

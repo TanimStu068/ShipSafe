@@ -46,7 +46,15 @@ export type Finding = {
   line: number;
   masked_snippet: string;
   fingerprint: string;
+  /**
+   * A hint from the server about what kind of file this is: "test", "example"
+   * or "source". It is only shown beside the finding - it never hides a
+   * finding or changes its severity.
+   */
+  file_kind?: FileKind;
 };
+
+export type FileKind = "test" | "example" | "source";
 
 export type Counts = Record<Severity, number>;
 
@@ -62,6 +70,10 @@ export type ScanReport = {
   verdict: string;
   created_at: string;
   scanner_states: Partial<Record<ScannerName, ScannerState>>;
+  /** ShipSafe's own one-line reason for each scanner that did not finish. */
+  scanner_failures?: Partial<Record<ScannerName, string>>;
+  /** True when a scanner did not finish, so the results are incomplete. */
+  incomplete?: boolean;
   skipped_files: number;
   notes: string[];
   counts: Counts;
@@ -382,6 +394,17 @@ export function generateFix(findingId: string): Promise<FixResult> {
   return request<FixResult>(`/api/findings/${encodeURIComponent(findingId)}/fix`, {
     method: "POST",
   });
+}
+
+/**
+ * The one prompt ShipSafe writes for a finding, built on the server from the
+ * stored finding. It is the text the Finding screen shows to copy and the text
+ * ``Fix with AI`` gives the agent, so the two cannot drift apart.
+ */
+export function getFindingPrompt(findingId: string): Promise<{ prompt: string }> {
+  return request<{ prompt: string }>(
+    `/api/findings/${encodeURIComponent(findingId)}/prompt`,
+  );
 }
 
 /** Start ``Fix with AI`` and get a job id whose steps can be polled. */

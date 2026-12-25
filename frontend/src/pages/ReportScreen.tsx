@@ -13,7 +13,9 @@ import {
   CodeText,
   EmptyBlock,
   ErrorBlock,
+  FileKindBadge,
   Heading,
+  IncompleteBadge,
   LoadingBlock,
   Panel,
   SCANNER_LABEL,
@@ -26,7 +28,12 @@ import {
   VERDICT_HELP,
 } from "../components/ui";
 import { TrafficLight } from "../components/TrafficLight";
-import { splitFixFirst } from "../priority";
+import {
+  countInTestOrExample,
+  groupRepeatedFindings,
+  splitFixFirst,
+  type FindingGroup,
+} from "../priority";
 import { useScanReport } from "./ProgressScreen";
 
 type ReportProps = {
@@ -84,7 +91,7 @@ export function ReportScreen({
 
   return (
     <div className="flex flex-col gap-6">
-      <VerdictPanel report={report} />
+      <VerdictPanel report={report} onRescan={onRescan} />
 
       <CountsPanel report={report} />
 
@@ -207,10 +214,28 @@ function ActionsPanel({
   );
 }
 
-function VerdictPanel({ report }: { report: ScanReport }) {
+/** True when this scan's source can be fetched again, so a retry can work.
+ *
+ * An uploaded ZIP and the demo app have nothing to fetch: the answer is to
+ * upload or generate again, not to offer a button that would fail.
+ */
+function canRetry(report: ScanReport): boolean {
+  return report.source.startsWith("github:");
+}
+
+function VerdictPanel({
+  report,
+  onRescan,
+}: {
+  report: ScanReport;
+  onRescan: (scanId: string) => void;
+}) {
   const scanners = report.scanner_states;
+  const failures = report.scanner_failures ?? {};
   const skipped = report.skipped_files;
   const planted = isPlantedDemo(report.source);
+  const incomplete = report.incomplete ?? false;
+  const retryable = canRetry(report);
   return (
     <Panel className="flex flex-col gap-4">
       <Heading level={1}>Verdict</Heading>
@@ -224,6 +249,14 @@ function VerdictPanel({ report }: { report: ScanReport }) {
         </p>
       )}
       <TrafficLight verdict={report.verdict} />
+      {incomplete && (
+        <p className="flex flex-wrap items-center gap-2">
+          <IncompleteBadge />
+          <span className="text-sm text-[#9FB0CC]">
+            A scanner did not finish, so this report does not cover everything.
+          </span>
+        </p>
+      )}
       <p className="text-[#9FB0CC]">{VERDICT_HELP[report.verdict] ?? ""}</p>
 
       <ul aria-label="Scanner results" className="flex flex-col">
@@ -232,9 +265,26 @@ function VerdictPanel({ report }: { report: ScanReport }) {
             key={scanner}
             scanner={scanner}
             state={scanners[scanner] ?? "not_run"}
+            reason={failures[scanner]}
+            action={
+              failures[scanner] && retryable ? (
+                <Button variant="quiet" onClick={() => onRescan(report.id)}>
+                  Retry
+                </Button>
+              ) : undefined
+            }
           />
         ))}
       </ul>
+
+      {!retryable &&
+        SCANNER_ORDER.some((scanner) => failures[scanner]) && (
+          <p className="text-sm text-[#9FB0CC]">
+            {planted
+              ? "This scan cannot be repeated. Press “Try a vulnerable app” on Home to generate a fresh one."
+              : "An uploaded ZIP cannot be fetched again, so upload it again to retry."}
+          </p>
+        )}
 
       {skipped > 0 && (
         <p className="text-[#F2B84B]">
@@ -331,6 +381,7 @@ function PrioritisedFindings({
           planted={planted}
           noticePending={noticePending}
           onLoggedOut={onLoggedOut}
+          grouped
         />
       )}
     </>
@@ -346,6 +397,7 @@ function FindingsList({
   planted = false,
   noticePending = false,
   onLoggedOut,
+  grouped = false,
 }: {
   title: string;
   description: string;
@@ -355,62 +407,179 @@ function FindingsList({
   planted?: boolean;
   noticePending?: boolean;
   onLoggedOut: () => void;
+  grouped?: boolean;
 }) {
+  const groups = grouped ? groupRepeatedFindings(findings) : null;
+  const testOrExample = grouped ? countInTestOrExample(findings) : 0;
   return (
     <Panel className="flex flex-col gap-5">
       <Heading level={2}>{title}</Heading>
       <p className="text-[#9FB0CC]">{description}</p>
+      {groups && (
+        <p className="text-sm text-[#9FB0CC]">
+          {findings.length} finding{findings.length === 1 ? "" : "s"} in{" "}
+          {groups.length} group{groups.length === 1 ? "" : "s"}. A group is the
+          same rule in the same file; every finding is still listed below.
+          {testOrExample > 0 &&
+            ` ${testOrExample} of them sit in a file that looks like test or ` +
+              "example data, and are labelled so."}
+        </p>
+      )}
       {/*
-        One flat list, never grouped by file: grouping would let a lower
-        severity finding sit above a higher one.
+        The short "fix first" list stays flat, so a lower severity finding can
+        never sit above a higher one. The long list is grouped by rule and file
+        for readability, with every finding still shown inside its group.
       */}
-      <ul aria-label={listLabel} className="flex flex-col gap-3">
-        {findings.map((finding) => (
-          <li key={finding.id}>
-            <div className="flex flex-col gap-3 rounded-lg border border-[#22304D] p-4">
-              <button
-                type="button"
-                onClick={() => onOpenFinding(finding.id)}
-                className="flex w-full flex-col gap-2 text-left"
-              >
-                <span className="flex flex-wrap items-center gap-2">
-                  <SeverityBadge severity={finding.severity} />
-                  <ScannerBadge scanner={finding.scanner} />
-                  <span className="break-all font-mono text-sm text-[#9FB0CC]">
-                    {finding.file} · line {finding.line}
-                  </span>
-                </span>
-                <span className="font-semibold">{finding.rule}</span>
-                {planted && (
-                  <span className="text-sm font-semibold text-[#F2B84B]">
-                    Planted flaw
-                  </span>
-                )}
-                <CodeText>{finding.masked_snippet}</CodeText>
-                <span className="text-sm text-[#4F9CF9]">Open finding →</span>
-              </button>
-              {/*
-                One agent per finding. It works on ShipSafe's copy only, and a
-                failure offers the copy-prompt route instead of leaving the
-                reader with nothing.
-              */}
-              <FixAgent
-                findingId={finding.id}
-                compact
-                disabled={noticePending}
-                disabledReason="Read and accept the Gemini free-tier notice on a finding before using Fix with AI."
+      {groups ? (
+        <ul aria-label={listLabel} className="flex flex-col gap-3">
+          {groups.map((group) => (
+            <li key={group.key}>
+              <FindingGroupCard
+                group={group}
+                onOpenFinding={onOpenFinding}
+                planted={planted}
+                noticePending={noticePending}
                 onLoggedOut={onLoggedOut}
-                fallback={
-                  <Button variant="quiet" onClick={() => onOpenFinding(finding.id)}>
-                    Open the finding to copy the prompt instead
-                  </Button>
-                }
               />
-            </div>
-          </li>
-        ))}
-      </ul>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <ul aria-label={listLabel} className="flex flex-col gap-3">
+          {findings.map((finding) => (
+            <li key={finding.id}>
+              <FindingCard
+                finding={finding}
+                onOpenFinding={onOpenFinding}
+                planted={planted}
+                noticePending={noticePending}
+                onLoggedOut={onLoggedOut}
+              />
+            </li>
+          ))}
+        </ul>
+      )}
     </Panel>
+  );
+}
+
+function FindingCard({
+  finding,
+  onOpenFinding,
+  planted,
+  noticePending,
+  onLoggedOut,
+}: {
+  finding: Finding;
+  onOpenFinding: (findingId: string) => void;
+  planted: boolean;
+  noticePending: boolean;
+  onLoggedOut: () => void;
+}) {
+  return (
+    <div className="flex flex-col gap-3 rounded-lg border border-[#22304D] p-4">
+      <button
+        type="button"
+        onClick={() => onOpenFinding(finding.id)}
+        className="flex w-full flex-col gap-2 text-left"
+      >
+        <span className="flex flex-wrap items-center gap-2">
+          <SeverityBadge severity={finding.severity} />
+          <ScannerBadge scanner={finding.scanner} />
+          <FileKindBadge kind={finding.file_kind} />
+          <span className="break-all font-mono text-sm text-[#9FB0CC]">
+            {finding.file} · line {finding.line}
+          </span>
+        </span>
+        <span className="font-semibold">{finding.rule}</span>
+        {planted && (
+          <span className="text-sm font-semibold text-[#F2B84B]">
+            Planted flaw
+          </span>
+        )}
+        <CodeText>{finding.masked_snippet}</CodeText>
+        <span className="text-sm text-[#4F9CF9]">Open finding →</span>
+      </button>
+      {/*
+        One agent per finding. It works on ShipSafe's copy only, and a
+        failure offers the copy-prompt route instead of leaving the
+        reader with nothing.
+      */}
+      <FixAgent
+        findingId={finding.id}
+        compact
+        disabled={noticePending}
+        disabledReason="Read and accept the Gemini free-tier notice on a finding before using Fix with AI."
+        onLoggedOut={onLoggedOut}
+        fallback={
+          <Button variant="quiet" onClick={() => onOpenFinding(finding.id)}>
+            Open the finding to copy the prompt instead
+          </Button>
+        }
+      />
+    </div>
+  );
+}
+
+/** The same rule in the same file, shown once with every line listed. */
+function FindingGroupCard({
+  group,
+  onOpenFinding,
+  planted,
+  noticePending,
+  onLoggedOut,
+}: {
+  group: FindingGroup;
+  onOpenFinding: (findingId: string) => void;
+  planted: boolean;
+  noticePending: boolean;
+  onLoggedOut: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const first = group.findings[0];
+  const lines = group.findings.map((item) => item.line);
+  return (
+    <div className="flex flex-col gap-3 rounded-lg border border-[#22304D] p-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <SeverityBadge severity={group.severity} />
+        <ScannerBadge scanner={group.scanner} />
+        <FileKindBadge kind={group.fileKind} />
+        <span className="rounded-md border border-[#22304D] px-2 py-0.5 text-sm font-semibold">
+          {group.findings.length} finding{group.findings.length === 1 ? "" : "s"}
+        </span>
+      </div>
+      <p className="font-semibold">{group.rule}</p>
+      <p className="break-all font-mono text-sm text-[#9FB0CC]">{group.file}</p>
+      <p className="text-sm text-[#9FB0CC]">
+        Line{lines.length === 1 ? "" : "s"} {lines.join(", ")}
+      </p>
+      {planted && (
+        <p className="text-sm font-semibold text-[#F2B84B]">Planted flaw</p>
+      )}
+      <div className="flex flex-wrap gap-2">
+        <Button variant="quiet" onClick={() => onOpenFinding(first.id)}>
+          Open the first finding →
+        </Button>
+        <Button variant="quiet" onClick={() => setOpen((value) => !value)}>
+          {open ? "Hide every finding" : "Show every finding"}
+        </Button>
+      </div>
+      {open && (
+        <ul aria-label={`${group.rule} in ${group.file}`} className="flex flex-col gap-3">
+          {group.findings.map((finding) => (
+            <li key={finding.id}>
+              <FindingCard
+                finding={finding}
+                onOpenFinding={onOpenFinding}
+                planted={planted}
+                noticePending={noticePending}
+                onLoggedOut={onLoggedOut}
+              />
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   );
 }
 

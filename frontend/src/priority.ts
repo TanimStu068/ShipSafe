@@ -124,3 +124,64 @@ export function splitFixFirst(
     rest: findings.filter((finding) => !chosenIds.has(finding.id)),
   };
 }
+
+export type FindingGroup = {
+  /** A stable key for the group: the rule, the file and the severity. */
+  key: string;
+  rule: string;
+  scanner: Finding["scanner"];
+  severity: Severity;
+  file: string;
+  /** What the file looks like, when the server labelled it. */
+  fileKind: Finding["file_kind"];
+  /** Every finding in the group, worst-first as the server ordered them. */
+  findings: Finding[];
+};
+
+/**
+ * Group findings that repeat the same rule in the same file.
+ *
+ * A file that calls a shell 30 times is one thing to fix, not 30 separate
+ * things. Grouping only changes how the list is presented: every finding is
+ * still present, still counted and still at its own severity, so nothing is
+ * hidden by grouping.
+ *
+ * Groups are ordered worst severity first, then by how many findings they
+ * hold, so the biggest repeated problem is at the top.
+ */
+export function groupRepeatedFindings(findings: Finding[]): FindingGroup[] {
+  const groups = new Map<string, FindingGroup>();
+  for (const finding of findings) {
+    const key = `${finding.severity}|${finding.scanner}|${finding.rule}|${finding.file}`;
+    const existing = groups.get(key);
+    if (existing) {
+      existing.findings.push(finding);
+      continue;
+    }
+    groups.set(key, {
+      key,
+      rule: finding.rule,
+      scanner: finding.scanner,
+      severity: finding.severity,
+      file: finding.file,
+      fileKind: finding.file_kind,
+      findings: [finding],
+    });
+  }
+  return [...groups.values()].sort((left, right) => {
+    const bySeverity =
+      SEVERITY_RANK[left.severity] - SEVERITY_RANK[right.severity];
+    if (bySeverity !== 0) return bySeverity;
+    const byCount = right.findings.length - left.findings.length;
+    if (byCount !== 0) return byCount;
+    return left.file.localeCompare(right.file);
+  });
+}
+
+/** How many findings sit in a file the server labelled as test or example. */
+export function countInTestOrExample(findings: Finding[]): number {
+  return findings.filter(
+    (finding) =>
+      finding.file_kind === "test" || finding.file_kind === "example",
+  ).length;
+}

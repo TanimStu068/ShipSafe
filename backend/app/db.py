@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .models import Finding, ScanCoverage, ScannerName, ScannerState, Severity, Verdict
+from .paths import classify_path
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS scans (
@@ -29,6 +30,7 @@ CREATE TABLE IF NOT EXISTS scans (
     verdict TEXT NOT NULL,
     created_at TEXT NOT NULL,
     scanner_states TEXT NOT NULL DEFAULT '{}',
+    scanner_failures TEXT NOT NULL DEFAULT '{}',
     skipped_files INTEGER NOT NULL DEFAULT 0,
     notes TEXT NOT NULL DEFAULT '[]',
     coverage TEXT NOT NULL DEFAULT '{}'
@@ -59,6 +61,7 @@ def _now() -> str:
 # version is upgraded in place, so an old file keeps working.
 ADDED_COLUMNS = (
     ("scans", "coverage", "TEXT NOT NULL DEFAULT '{}'"),
+    ("scans", "scanner_failures", "TEXT NOT NULL DEFAULT '{}'"),
     ("findings", "subject", "TEXT NOT NULL DEFAULT ''"),
 )
 
@@ -105,6 +108,7 @@ class ScanStore:
         skipped_files: int,
         notes: list[str],
         coverage: ScanCoverage | None = None,
+        scanner_failures: dict[str, str] | None = None,
     ) -> str:
         scan_id = uuid.uuid4().hex
         created_at = _now()
@@ -112,8 +116,8 @@ class ScanStore:
             self._connection.execute(
                 """
                 INSERT INTO scans
-                    (id, source, status, verdict, created_at, scanner_states, skipped_files, notes, coverage)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (id, source, status, verdict, created_at, scanner_states, scanner_failures, skipped_files, notes, coverage)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     scan_id,
@@ -122,6 +126,7 @@ class ScanStore:
                     verdict.value,
                     created_at,
                     json.dumps({name: state.value for name, state in scanner_states.items()}),
+                    json.dumps(scanner_failures or {}),
                     skipped_files,
                     json.dumps(notes),
                     json.dumps(coverage.as_dict() if coverage is not None else {}),
@@ -271,6 +276,7 @@ class ScanStore:
             "masked_snippet": row["masked_snippet"],
             "fingerprint": row["fingerprint"],
             "subject": row["subject"],
+            "file_kind": classify_path(row["file"]),
         }
 
 
@@ -299,6 +305,9 @@ def _scan_dict(row: sqlite3.Row, finding_rows: list[sqlite3.Row]) -> dict[str, o
                 "masked_snippet": item["masked_snippet"],
                 "fingerprint": item["fingerprint"],
                 "subject": item["subject"],
+                # A hint shown beside the finding: "test", "example" or
+                # "source". It never hides a finding or changes its severity.
+                "file_kind": classify_path(item["file"]),
             }
         )
     return {
@@ -308,6 +317,13 @@ def _scan_dict(row: sqlite3.Row, finding_rows: list[sqlite3.Row]) -> dict[str, o
         "verdict": row["verdict"],
         "created_at": row["created_at"],
         "scanner_states": json.loads(row["scanner_states"]),
+        "scanner_failures": json.loads(row["scanner_failures"] or "{}"),
+        # True when a scanner did not finish, so the report can say the results
+        # are incomplete next to the verdict.
+        "incomplete": any(
+            str(state) != ScannerState.OK.value
+            for state in json.loads(row["scanner_states"]).values()
+        ),
         "skipped_files": row["skipped_files"],
         "notes": json.loads(row["notes"]),
         "counts": _counts(found),

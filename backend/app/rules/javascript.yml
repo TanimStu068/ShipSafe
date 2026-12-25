@@ -54,11 +54,22 @@ rules:
     message: >-
       The command is run through a shell, so a value in it can run another
       command. Use execFile or spawn with an argument list.
-    pattern-either:
-      - pattern: exec(...)
-      - pattern: execSync(...)
-      - pattern: $CP.exec(...)
-      - pattern: $CP.execSync(...)
+    patterns:
+      - pattern-either:
+          # A bare import or destructured name is always the shell command.
+          - pattern: exec(...)
+          - pattern: execSync(...)
+          # A method call is only the shell command when the receiver is a
+          # child-process object. Without this, `pattern.exec(text)` on a
+          # regular expression and `db.exec(sql)` on a SQL driver are both
+          # reported as shell execution, which they are not.
+          - patterns:
+              - pattern-either:
+                  - pattern: $CP.exec(...)
+                  - pattern: $CP.execSync(...)
+              - metavariable-regex:
+                  metavariable: $CP
+                  regex: ^(?i)(?:child_?process|node:child_?process|cp|shell|spawn|spawnSync|proc|childproc)$
     metadata:
       shipsafe-severity: high
 

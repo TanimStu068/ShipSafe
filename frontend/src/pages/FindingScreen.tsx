@@ -4,6 +4,7 @@ import {
   ApiError,
   explainFinding,
   generateFix,
+  getFindingPrompt,
   getLanguages,
   type Explanation,
   type Finding,
@@ -102,7 +103,14 @@ export function FindingScreen({
   const [fix, setFix] = useState<FixResult | null>(null);
   const [fixing, setFixing] = useState(false);
   const [fixError, setFixError] = useState<string | null>(null);
+  // The prompt the server writes for this finding. It is the same text the
+  // Fix with AI agent is given, so what the reader copies and what the agent
+  // is asked to do cannot drift apart.
+  const [serverPrompt, setServerPrompt] = useState<string | null>(null);
   const copyTimer = useRef<number | undefined>(undefined);
+  // Once the reader has copied, the text on screen is what they hold, so a
+  // prompt that arrives late must not replace it under them.
+  const promptFrozen = useRef(false);
 
   const finding = report?.findings.find((item) => item.id === findingId) ?? null;
 
@@ -175,6 +183,24 @@ export function FindingScreen({
     };
   }, [findingId, language, attempt, onLoggedOut]);
 
+  useEffect(() => {
+    let cancelled = false;
+    promptFrozen.current = false;
+    setServerPrompt(null);
+    getFindingPrompt(findingId)
+      .then((value) => {
+        if (cancelled || promptFrozen.current) return;
+        setServerPrompt(value.prompt);
+      })
+      .catch(() => {
+        // The prompt is built here from the same fields until the server
+        // answers, so a failed request never leaves the reader with nothing.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [findingId]);
+
   useEffect(
     () => () => {
       if (copyTimer.current !== undefined) window.clearTimeout(copyTimer.current);
@@ -206,6 +232,7 @@ export function FindingScreen({
   }, [findingId, notice, onLoggedOut]);
 
   const copyPrompt = useCallback(async (prompt: string) => {
+    promptFrozen.current = true;
     const ok = await copyText(prompt);
     setCopied(ok);
     setCopyFailed(!ok);
@@ -243,7 +270,7 @@ export function FindingScreen({
 
   const code = snippetCode(finding.masked_snippet);
   const detail = snippetDetail(finding.masked_snippet);
-  const prompt = buildPrompt(finding, explanation?.fix ?? null);
+  const prompt = serverPrompt ?? buildPrompt(finding, explanation?.fix ?? null);
 
   return (
     <div className="flex flex-col gap-6">
@@ -392,6 +419,10 @@ export function FindingScreen({
           limit. A diff is shown only when the finding is gone, the file still
           parses and nothing new appeared.
         </p>
+        <p className="text-[#9FB0CC]">
+          A fix here is a patch, not a change to your project, so the counts at
+          the top of the report stay the same until you apply it and scan again.
+        </p>
         <FixAgent
           findingId={findingId}
           disabled={Boolean(notice)}
@@ -473,7 +504,8 @@ export function FindingScreen({
         <Heading level={2}>Fix with Puku</Heading>
         <p className="text-[#9FB0CC]">
           Copy this prompt into your coding agent. It contains no secret, only the
-          masked line and ShipSafe's own wording.
+          masked line and ShipSafe's own wording. “Fix with AI” above gives its
+          agent this same prompt.
         </p>
         <CodeText>{prompt}</CodeText>
         <div className="flex flex-wrap items-center gap-3">

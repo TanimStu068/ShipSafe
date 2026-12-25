@@ -8,6 +8,7 @@
 // file is never executed; it only exists to be read by Semgrep.
 
 import { exec, execFile } from "child_process";
+import * as child_process from "child_process";
 import * as https from "https";
 
 interface Row {
@@ -45,8 +46,22 @@ function dynamic(text: string): void {
 function shell(path: string): void {
   // ruleid: js-shell-command
   exec("ls " + path);
+  // ruleid: js-shell-command
+  child_process.exec("ls " + path);
   // ok: js-shell-command
   execFile("ls", [path]);
+}
+
+// A regular expression and a SQL driver both have an `exec` method, and
+// neither runs a shell. The rule must not report them.
+function notShell(pattern: RegExp, text: string): RegExpExecArray | null {
+  // ok: js-shell-command
+  return pattern.exec(text);
+}
+
+function notShellEither(db: any, statement: string): void {
+  // ok: js-shell-command
+  db.exec(statement);
 }
 
 function transport(): void {

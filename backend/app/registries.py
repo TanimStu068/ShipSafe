@@ -207,7 +207,16 @@ class NpmRegistry(RegistryClient):
 
     def _lookup_uncached(self, name: str, version: str | None) -> PackageRecord:
         url = f"{NPM_REGISTRY}/{urllib.parse.quote(name, safe='@')}"
-        status, document = self._fetch(url, headers={"Accept": NPM_ABBREVIATED_ACCEPT})
+        try:
+            status, document = self._fetch(
+                url, headers={"Accept": NPM_ABBREVIATED_ACCEPT}
+            )
+        except ResponseTooLarge:
+            # A package with thousands of releases answers with a document far
+            # larger than ShipSafe will hold in memory. That is not a registry
+            # failure: the same facts are available from two small endpoints,
+            # so the lookup continues there instead of failing the scanner.
+            return self._lookup_from_small_documents(name, version)
         if status == 404:
             return PackageRecord(ecosystem="npm", name=name, found=False)
         if not isinstance(document, dict):
@@ -234,6 +243,64 @@ class NpmRegistry(RegistryClient):
             has_install_script=has_install_script,
             version_exists=(version in versions) if version else None,
             details_known=first_published is not None,
+        )
+
+    def _lookup_from_small_documents(
+        self, name: str, version: str | None
+    ) -> PackageRecord:
+        """Answer one lookup from the dist-tags and single-version endpoints.
+
+        Used when the package document is too large to read. The two endpoints
+        answer the same questions the big document does - does the package
+        exist, what is the latest release, does this version exist, does it run
+        an install script - in a few kilobytes each.
+
+        Publish dates are not available here, so they stay unknown and
+        ``details_known`` is False. The package scanner then reports that the
+        age check could not run rather than implying the package is old.
+        """
+        encoded = urllib.parse.quote(name, safe="@")
+        status, tags = self._fetch(f"{NPM_REGISTRY}/-/package/{encoded}/dist-tags")
+        if status == 404:
+            return PackageRecord(ecosystem="npm", name=name, found=False)
+        if not isinstance(tags, dict):
+            raise RegistryUnavailable("the npm registry answered with an unexpected shape")
+        latest = tags.get("latest")
+        latest = latest if isinstance(latest, str) else None
+
+        version_exists: bool | None = None
+        resolved = latest
+        if version:
+            status, _ = self._fetch(
+                f"{NPM_REGISTRY}/{encoded}/{urllib.parse.quote(version, safe='')}"
+            )
+            if status == 404:
+                version_exists = False
+                # The same fallback the large document path uses: an unknown
+                # version is reported against the latest release.
+                resolved = latest
+            else:
+                version_exists = True
+                resolved = version
+
+        has_install_script = False
+        if isinstance(resolved, str):
+            status, document = self._fetch(
+                f"{NPM_REGISTRY}/{encoded}/{urllib.parse.quote(resolved, safe='')}"
+            )
+            if isinstance(document, dict):
+                has_install_script = _runs_an_install_script(document)
+
+        return PackageRecord(
+            ecosystem="npm",
+            name=name,
+            found=True,
+            latest_version=latest,
+            first_published=None,
+            resolved_published=None,
+            has_install_script=has_install_script,
+            version_exists=version_exists,
+            details_known=False,
         )
 
     def _publish_times(self, name: str, resolved: str | None) -> tuple[str | None, str | None]:
@@ -607,3 +674,27 @@ def _round_up(value: float) -> float:
     if scaled - int(scaled) < 1e-9:
         return round(value, 1)
     return math.floor(scaled + 1) / 10
+
+
+# Lifecycle scripts that run code on the machine that installs the package.
+_INSTALL_SCRIPTS = frozenset(
+    {"preinstall", "install", "postinstall", "prepare"}
+)
+
+
+def _runs_an_install_script(version_document: dict[str, Any]) -> bool:
+    """True when a single-version npm document declares an install script.
+
+    The abbreviated document marks this with ``hasInstallScript``. A single
+    version document has no such field, so the ``scripts`` map is read instead.
+    Both are the registry's own data, never the scanned project's.
+    """
+    if version_document.get("hasInstallScript"):
+        return True
+    scripts = version_document.get("scripts")
+    if not isinstance(scripts, dict):
+        return False
+    return any(
+        isinstance(name, str) and name.lower() in _INSTALL_SCRIPTS and value
+        for name, value in scripts.items()
+    )

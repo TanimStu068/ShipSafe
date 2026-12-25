@@ -179,6 +179,11 @@ export function FixAgent({
               : "Written by the model you configured on a copy, then checked by ShipSafe's scanners."}
           </p>
           <CodeText>{result.diff}</CodeText>
+          <p className="text-[#9FB0CC]">
+            The counts at the top of the report do not change yet. ShipSafe
+            never edits your project, so this finding is still in your code
+            until you apply the patch below and scan again.
+          </p>
           <div className="flex flex-wrap items-center gap-3">
             {result.patch_url && (
               <a

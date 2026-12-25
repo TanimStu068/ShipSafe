@@ -99,6 +99,7 @@ def build_report(
     notes: Sequence[str],
     verdict: Verdict,
     exit_code: int,
+    scanner_failures: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """The JSON report. Findings hold the masked snippet only, never a value."""
     ordered = sorted(
@@ -118,6 +119,7 @@ def build_report(
             name: scanner_states[name].value if name in scanner_states else "not_run"
             for name in SCANNER_ORDER
         },
+        "scanner_failures": dict(scanner_failures or {}),
         "skipped_files": skipped_files,
         "notes": list(notes),
         "findings": [
@@ -206,6 +208,7 @@ def scan_folder(
         notes=result.notes,
         verdict=verdict,
         exit_code=code,
+        scanner_failures=result.scanner_failures,
     )
     if not history:
         return redact_report(report, secrets), code

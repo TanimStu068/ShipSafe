@@ -61,12 +61,18 @@ class PackageScanOutcome:
     findings: list[Finding] = field(default_factory=list)
     failed: bool = False
     notes: list[str] = field(default_factory=list)
+    # ShipSafe's own one-line reason the scanner could not finish, or None when
+    # it did. Never text from the scanned project or from a registry.
+    failure_reason: str | None = None
     checked: int = 0
     not_checked: int = 0
     # What was looked up, so a comparison can tell "the dependency was removed"
     # from "the dependency was not looked up this time".
     known_subjects: set[str] = field(default_factory=set)
     checked_subjects: set[str] = field(default_factory=set)
+    # Dependencies that were looked up but whose publish dates could not be
+    # read, so the "very new" warning could not be evaluated for them.
+    dates_unknown: int = 0
 
 
 def sanitise_snippet(text: str) -> str:
@@ -100,6 +106,10 @@ def scan_packages(
             # The scan ran out of time. What was not looked up is unknown, so
             # the scanner is marked failed rather than reporting a clean result.
             outcome.failed = True
+            outcome.failure_reason = (
+                "The package check ran out of time before every dependency "
+                "was looked up."
+            )
             outcome.notes.append(
                 "The package check ran out of time, so not every dependency was checked."
             )
@@ -124,6 +134,9 @@ def scan_packages(
             # A registry that did not answer is a failed scanner, never a
             # missing package and never a clean result.
             outcome.failed = True
+            outcome.failure_reason = (
+                f"The {dependency.ecosystem} registry could not be reached."
+            )
             outcome.notes.append(
                 f"The {dependency.ecosystem} registry could not be reached, "
                 "so its packages were not checked."
@@ -133,9 +146,21 @@ def scan_packages(
         outcome.checked += 1
         outcome.checked_subjects.add(subject_key(dependency.file, dependency.name))
         outcome.findings.extend(_findings_for(dependency, record, now))
+        if record.found and not record.details_known:
+            # The registry answered, but the publish dates could not be read.
+            # The age check is a warning only, so this does not fail the
+            # scanner; it is stated so the report does not imply it ran.
+            outcome.dates_unknown += 1
 
     if coverage is not None:
         coverage.checked_subjects.update(outcome.checked_subjects)
+
+    if outcome.dates_unknown:
+        outcome.notes.append(
+            f"{outcome.dates_unknown} dependencies were found on the registry "
+            "but their publish dates could not be read, so the age check did "
+            "not run for them."
+        )
 
     return outcome
 

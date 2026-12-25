@@ -5,6 +5,8 @@ import {
   LIGHT_ICON,
   LIGHT_TEXT,
   MAX_FIX_FIRST,
+  countInTestOrExample,
+  groupRepeatedFindings,
   isLeakedSecret,
   isMissingPackage,
   splitFixFirst,
@@ -124,4 +126,100 @@ test("the input list is never reordered or modified in place", () => {
 
 test("an empty scan produces two empty lists", () => {
   expect(splitFixFirst([])).toEqual({ first: [], rest: [] });
+});
+
+// --- Grouping repeated findings --------------------------------------------
+
+function at(
+  severity: Severity,
+  scanner: ScannerName,
+  rule: string,
+  file: string,
+  line: number,
+  fileKind?: "test" | "example" | "source",
+): Finding {
+  counter += 1;
+  return {
+    id: `g${counter}`,
+    scanner,
+    rule,
+    severity,
+    file,
+    line,
+    masked_snippet: "[REDACTED]",
+    fingerprint: `gfp${counter}`,
+    file_kind: fileKind,
+  };
+}
+
+test("the same rule in the same file becomes one group", () => {
+  const groups = groupRepeatedFindings([
+    at("high", "risky_code", "js-shell-command", "src/a.ts", 1),
+    at("high", "risky_code", "js-shell-command", "src/a.ts", 9),
+    at("high", "risky_code", "js-shell-command", "src/a.ts", 17),
+  ]);
+  expect(groups).toHaveLength(1);
+  expect(groups[0].findings).toHaveLength(3);
+  expect(groups[0].file).toBe("src/a.ts");
+});
+
+test("the same rule in different files stays separate", () => {
+  const groups = groupRepeatedFindings([
+    at("high", "risky_code", "js-shell-command", "src/a.ts", 1),
+    at("high", "risky_code", "js-shell-command", "src/b.ts", 1),
+  ]);
+  expect(groups).toHaveLength(2);
+});
+
+test("grouping never drops a finding", () => {
+  const findings = [
+    at("high", "risky_code", "js-shell-command", "src/a.ts", 1),
+    at("high", "risky_code", "js-shell-command", "src/a.ts", 2),
+    at("critical", "secrets", "private-key-block", "src/b.ts", 3),
+    at("low", "packages", "package-very-new", "package.json", 4),
+  ];
+  const grouped = groupRepeatedFindings(findings).flatMap((group) => group.findings);
+  expect(grouped.map((item) => item.id).sort()).toEqual(
+    findings.map((item) => item.id).sort(),
+  );
+});
+
+test("the worst severity is always the first group", () => {
+  const groups = groupRepeatedFindings([
+    at("low", "packages", "package-very-new", "package.json", 1),
+    at("critical", "secrets", "private-key-block", "src/b.ts", 1),
+    at("high", "risky_code", "js-shell-command", "src/a.ts", 1),
+  ]);
+  expect(groups.map((group) => group.severity)).toEqual(["critical", "high", "low"]);
+});
+
+test("inside one severity the biggest group comes first", () => {
+  const groups = groupRepeatedFindings([
+    at("high", "risky_code", "js-shell-command", "src/a.ts", 1),
+    at("high", "risky_code", "js-eval", "src/b.ts", 1),
+    at("high", "risky_code", "js-eval", "src/b.ts", 2),
+    at("high", "risky_code", "js-eval", "src/b.ts", 3),
+  ]);
+  expect(groups[0].file).toBe("src/b.ts");
+  expect(groups[0].findings).toHaveLength(3);
+});
+
+test("a group carries the file kind the server gave it", () => {
+  const groups = groupRepeatedFindings([
+    at("high", "secrets", "aws-access-key-id", "corpus.ts", 1, "example"),
+    at("high", "secrets", "aws-access-key-id", "corpus.ts", 2, "example"),
+  ]);
+  expect(groups[0].fileKind).toBe("example");
+});
+
+test("test and example findings are counted without being hidden", () => {
+  const findings = [
+    at("high", "secrets", "aws-access-key-id", "corpus.ts", 1, "example"),
+    at("high", "secrets", "aws-access-key-id", "a.test.ts", 2, "test"),
+    at("high", "secrets", "aws-access-key-id", "src/config.ts", 3, "source"),
+    at("high", "secrets", "aws-access-key-id", "src/other.ts", 4),
+  ];
+  expect(countInTestOrExample(findings)).toBe(2);
+  // Nothing was filtered out.
+  expect(groupRepeatedFindings(findings).flatMap((g) => g.findings)).toHaveLength(4);
 });

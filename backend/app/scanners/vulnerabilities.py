@@ -40,6 +40,9 @@ class VulnerabilityScanOutcome:
     findings: list[Finding] = field(default_factory=list)
     failed: bool = False
     notes: list[str] = field(default_factory=list)
+    # ShipSafe's own one-line reason the scanner could not finish, or None when
+    # it did. Never text from the scanned project or from OSV.
+    failure_reason: str | None = None
     queried: int = 0
     not_queried: int = 0
     # What was asked about, and what was actually answered. A comparison uses
@@ -76,6 +79,10 @@ def scan_vulnerabilities(
     for start in range(0, len(pinned), OSV_QUERY_BATCH_SIZE):
         if deadline is not None and time.monotonic() > deadline:
             outcome.failed = True
+            outcome.failure_reason = (
+                "The advisory check ran out of time before every dependency "
+                "was looked up."
+            )
             outcome.notes.append(
                 "The advisory check ran out of time, so not every dependency was checked."
             )
@@ -96,6 +103,7 @@ def scan_vulnerabilities(
             results = osv.query_batch(queries)
         except RegistryUnavailable:
             outcome.failed = True
+            outcome.failure_reason = "The OSV advisory service could not be reached."
             outcome.notes.append(
                 "The OSV advisory service could not be reached, so known "
                 "vulnerabilities were not checked."
@@ -116,6 +124,10 @@ def scan_vulnerabilities(
         for identifier in identifiers:
             if deadline is not None and time.monotonic() > deadline:
                 outcome.failed = True
+                outcome.failure_reason = (
+                    "The advisory check ran out of time while describing the "
+                    "advisories it found."
+                )
                 outcome.notes.append(
                     "The advisory check ran out of time, so not every advisory was described."
                 )
@@ -130,6 +142,10 @@ def scan_vulnerabilities(
                 advisory = osv.advisory(identifier)
             except RegistryUnavailable:
                 outcome.failed = True
+                outcome.failure_reason = (
+                    "The OSV advisory service could not be reached while "
+                    "describing an advisory."
+                )
                 outcome.notes.append(
                     "The OSV advisory service could not be reached, so known "
                     "vulnerabilities were not checked."

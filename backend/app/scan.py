@@ -103,6 +103,10 @@ def run_scanners(
                 result.findings.extend(outcome.findings)
                 _add_notes(result, outcome.notes)
                 if outcome.failed:
+                    result.scanner_failures[scanner.value] = (
+                        outcome.failure_reason
+                        or "The package check could not finish."
+                    )
                     raise _ScannerFailed
             elif scanner is ScannerName.VULNERABILITIES:
                 outcome = scan_vulnerabilities(
@@ -111,6 +115,10 @@ def run_scanners(
                 result.findings.extend(outcome.findings)
                 _add_notes(result, outcome.notes)
                 if outcome.failed:
+                    result.scanner_failures[scanner.value] = (
+                        outcome.failure_reason
+                        or "The advisory check could not finish."
+                    )
                     raise _ScannerFailed
             else:
                 outcome = scan_risky_code(files, scanner_coverage)
@@ -119,8 +127,19 @@ def run_scanners(
                 if outcome.incomplete:
                     # Part of the code was not parsed, so the scanner ran but
                     # could not check everything it was given.
+                    result.scanner_failures[scanner.value] = (
+                        outcome.failure_reason
+                        or "Some files could not be parsed, so part of the "
+                        "code was not checked."
+                    )
                     raise _ScannerIncomplete
             result.scanner_states[scanner.value] = ScannerState.OK
+            result.read_coverage[scanner.value] = ScannerCoverage(
+                checked_files=set(scanner_coverage.checked_files),
+                unchecked_files=set(scanner_coverage.unchecked_files),
+                known_subjects=set(scanner_coverage.known_subjects),
+                checked_subjects=set(scanner_coverage.checked_subjects),
+            )
             announce(scanner, SCANNER_FINISHED)
         except _ScannerIncomplete:
             result.scanner_states[scanner.value] = ScannerState.FAILED
@@ -133,6 +152,9 @@ def run_scanners(
             # unexpected. The reason is ShipSafe's own text, not scanned code.
             logger.error("scanner %s could not run", scanner.value)
             result.scanner_states[scanner.value] = ScannerState.FAILED
+            result.scanner_failures[scanner.value] = (
+                "The risky-code scanner could not run."
+            )
             _add_notes(
                 result,
                 [
@@ -145,13 +167,24 @@ def run_scanners(
             # scanner name is logged.
             logger.error("scanner %s failed", scanner.value)
             result.scanner_states[scanner.value] = ScannerState.FAILED
+            result.scanner_failures[scanner.value] = (
+                f"The {scanner.value} scanner could not finish."
+            )
             _add_notes(result, [f"The {scanner.value} scanner failed."])
             announce(scanner, SCANNER_FAILED)
 
         if result.scanner_states[scanner.value] is not ScannerState.OK:
-            # A scanner that did not finish cannot confirm that a finding is
-            # gone, so nothing it might have looked at counts as checked. The
-            # comparison reads this and will not call such a finding fixed.
+            # Keep what this scanner really read before the stored coverage is
+            # cleared. The comparison uses the cleared copy, so a finding that
+            # vanished because the scanner did not finish is never called fixed.
+            # A fix reads this copy to answer a narrower question: did the
+            # rescan read the one place this finding is in?
+            result.read_coverage[scanner.value] = ScannerCoverage(
+                checked_files=set(scanner_coverage.checked_files),
+                unchecked_files=set(scanner_coverage.unchecked_files),
+                known_subjects=set(scanner_coverage.known_subjects),
+                checked_subjects=set(scanner_coverage.checked_subjects),
+            )
             scanner_coverage.checked_files.clear()
             scanner_coverage.checked_subjects.clear()
 

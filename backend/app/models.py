@@ -178,9 +178,20 @@ class ScanResult:
     source: str
     findings: list[Finding] = field(default_factory=list)
     scanner_states: dict[str, ScannerState] = field(default_factory=dict)
+    # ShipSafe's own one-line reason for each scanner that did not finish, so
+    # the report can say why instead of only "Failed". Never text from the
+    # scanned project.
+    scanner_failures: dict[str, str] = field(default_factory=dict)
     skipped_files: int = 0
     notes: list[str] = field(default_factory=list)
     coverage: ScanCoverage = field(default_factory=ScanCoverage)
+    # What each scanner really read, kept even when that scanner as a whole did
+    # not finish. ``coverage`` is cleared for a scanner that did not finish, so
+    # a stored comparison never counts such a finding as fixed. This copy is not
+    # stored and is read only when a fix asks "did the rescan read the place
+    # this one finding is in?", which a whole-scan failure elsewhere cannot
+    # answer.
+    read_coverage: dict[str, ScannerCoverage] = field(default_factory=dict)
 
     def sorted_findings(self) -> list[Finding]:
         return sorted(
