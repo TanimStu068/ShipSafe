@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  acknowledgeAiNotice,
   ApiError,
   explainFinding,
   generateFix,
@@ -90,6 +91,11 @@ export function FindingScreen({
   const [explainError, setExplainError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [modelName, setModelName] = useState("");
+  const [aiProvider, setAiProvider] = useState("");
+  // The free-tier notice is shown before the first Gemini request, and nothing
+  // is sent until the reader acknowledges it.
+  const [notice, setNotice] = useState<{ title: string; text: string } | null>(null);
+  const [acknowledging, setAcknowledging] = useState(false);
   const [copied, setCopied] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
   const [fix, setFix] = useState<FixResult | null>(null);
@@ -103,7 +109,12 @@ export function FindingScreen({
     let cancelled = false;
     getLanguages()
       .then((value) => {
-        if (!cancelled) setModelName(value.ai_configured ? value.model : "");
+        if (cancelled) return;
+        setModelName(value.ai_configured ? value.model : "");
+        setAiProvider(value.ai_configured ? value.provider : "");
+        setNotice(
+          value.notice_required ? { title: value.notice_title, text: value.notice } : null,
+        );
       })
       .catch(() => {
         // Only the model name is missing; the language switch still works.
@@ -112,6 +123,24 @@ export function FindingScreen({
       cancelled = true;
     };
   }, []);
+
+  const acknowledgeNotice = useCallback(async () => {
+    setAcknowledging(true);
+    try {
+      await acknowledgeAiNotice();
+      setNotice(null);
+      // Ask again now that the notice has been read, so the model may be used.
+      setAttempt((value) => value + 1);
+    } catch (cause: unknown) {
+      if (cause instanceof ApiError && cause.status === 401) {
+        onLoggedOut();
+        return;
+      }
+      setExplainError("The notice could not be recorded, so nothing was sent to Gemini.");
+    } finally {
+      setAcknowledging(false);
+    }
+  }, [onLoggedOut]);
 
   useEffect(() => {
     let cancelled = false;
@@ -153,6 +182,8 @@ export function FindingScreen({
   );
 
   const requestFix = useCallback(async () => {
+    // Nothing is sent to Gemini until the notice has been read.
+    if (notice) return;
     setFixing(true);
     setFixError(null);
     setFix(null);
@@ -171,7 +202,7 @@ export function FindingScreen({
     } finally {
       setFixing(false);
     }
-  }, [findingId, onLoggedOut]);
+  }, [findingId, notice, onLoggedOut]);
 
   const copyPrompt = useCallback(async (prompt: string) => {
     const ok = await copyText(prompt);
@@ -292,6 +323,23 @@ export function FindingScreen({
       <Panel className="flex flex-col gap-4">
         <Heading level={2}>Why it matters</Heading>
 
+        {notice && (
+          <div
+            role="alert"
+            className="flex flex-col items-start gap-3 rounded-lg border border-[#F2B84B] p-4"
+          >
+            <p className="font-semibold text-[#F2B84B]">{notice.title}</p>
+            <p className="text-sm">{notice.text}</p>
+            <p className="text-sm text-[#9FB0CC]">
+              Until you accept, ShipSafe sends nothing to Gemini and shows its own
+              text below. Scanning never needs Gemini and never asks for this.
+            </p>
+            <Button onClick={() => void acknowledgeNotice()} disabled={acknowledging}>
+              {acknowledging ? "Recording…" : "I understand, use Gemini"}
+            </Button>
+          </div>
+        )}
+
         {explaining ? (
           <p role="status" aria-live="polite" className="text-[#9FB0CC]">
             Loading the explanation…
@@ -305,7 +353,14 @@ export function FindingScreen({
         ) : (
           <>
             <p>{explanation?.why}</p>
-            <p className="text-sm text-[#9FB0CC]">{sourceNote(explanation, modelName)}</p>
+            {explanation?.notice && !notice && (
+              <p role="alert" className="text-sm text-[#F2B84B]">
+                {explanation.notice}
+              </p>
+            )}
+            <p className="text-sm text-[#9FB0CC]">
+              {sourceNote(explanation, modelName, aiProvider)}
+            </p>
           </>
         )}
       </Panel>
@@ -335,7 +390,7 @@ export function FindingScreen({
           when the finding is gone from the rescan and nothing new appeared.
         </p>
         <div>
-          <Button onClick={() => void requestFix()} disabled={fixing}>
+          <Button onClick={() => void requestFix()} disabled={fixing || Boolean(notice)}>
             {fixing ? "Generating…" : "Generate fix"}
           </Button>
         </div>
@@ -420,9 +475,14 @@ export function FindingScreen({
   );
 }
 
-function sourceNote(explanation: Explanation | null, modelName: string): string {
+function sourceNote(
+  explanation: Explanation | null,
+  modelName: string,
+  provider: string,
+): string {
   if (explanation?.source === "ai") {
-    return `Written by the model ${modelName || "you configured"}. It explains this finding only; it does not decide the verdict.`;
+    const name = provider === "gemini" ? "Gemini" : "the model";
+    return `Written by ${name} (${modelName || "the model you configured"}). It explains this finding only; it does not decide the verdict.`;
   }
   return "ShipSafe's own built-in text. It does not decide the verdict; the rules do.";
 }

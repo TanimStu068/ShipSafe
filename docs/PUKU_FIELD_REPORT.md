@@ -2529,3 +2529,200 @@ push.
   given; stdout stays a short summary so it can be read at a glance.
 - `scripts/setup.sh` installs from PyPI and the npm registry, so it needs
   network access and does not pin Node.js or npm versions.
+
+---
+
+## Task 19 - Gemini as an AI provider (official SDK, free-tier notice)
+
+**Model:** Claude Opus 4.8
+
+**What was asked**
+Add Gemini as an AI provider using Google's current official SDK. Read the
+official docs first; do not rely on memory for model names. Settings:
+`GEMINI_API_KEY` and `GEMINI_MODEL` in `.env` (server only, never in the
+browser, logs or git). Choose a free-tier model that supports function calling.
+Handle rate limits, timeouts and invalid replies with a clear message. Scanning
+must work without a key. Show a notice before first use that on the free tier
+Google may use and review submitted content, so private or customer code must
+not be sent. Then: add tests, run all tests, try it for real, update README and
+the blueprint, log honestly here, commit and push.
+
+**Docs read first (not memory)**
+- Google Gen AI Python SDK reference: https://googleapis.github.io/python-genai/
+  (`genai.Client(api_key=...)`, `client.models.generate_content`,
+  `types.GenerateContentConfig`, `types.Tool`, `types.FunctionDeclaration`,
+  `types.ToolConfig`, `types.FunctionCallingConfigMode.ANY`,
+  `types.HttpOptions(timeout=...)`).
+- Model choice: https://ai.google.dev/gemini-api/docs/choosing-a-model and
+  https://ai.google.dev/gemini-api/docs/models/gemini-3.5-flash-lite. The model
+  page for `gemini-3.5-flash-lite` lists **Function calling: supported**, a
+  Free Tier column, and "Used to improve our products: Yes" on the free tier.
+  The choosing-a-model page says Flash-Lite "is available on the free and paid
+  API tiers".
+- Function calling: https://ai.google.dev/gemini-api/docs/function-calling
+- Rate limits: https://ai.google.dev/gemini-api/docs/rate-limits (limits are
+  per project, vary by model and tier, and are shown in AI Studio).
+- Terms: https://ai.google.dev/gemini-api/terms, "Unpaid Services": Google
+  uses submitted content and responses "to provide, improve, and develop
+  Google products", "human reviewers may read, annotate, and process your API
+  input and output", and "Do not submit sensitive, confidential, or personal
+  information to the Unpaid Services."
+
+**What was built**
+- `backend/app/gemini.py` - the provider. One function is declared, the model
+  is forced to call it (`mode=ANY`, one allowed name), and the arguments of
+  that call are the answer. A reply that is prose, a different function, or a
+  non-mapping argument is rejected instead of guessed at. A 429, a transport
+  timeout, a 400/401/403/404, a 5xx and an unusable reply each map to their
+  own fixed message. No message contains the key or the request. One request
+  per call: a rate limit is reported, not retried.
+- `backend/app/consent.py` - the free-tier notice and a per-session record of
+  its acknowledgement, held in server memory.
+- `backend/app/config.py` - `GeminiSettings` and `load_gemini_settings()`.
+  `GEMINI_MODEL` falls back to `gemini-3.5-flash-lite`.
+- `backend/app/ai.py` - the explainer now accepts either provider. With Gemini
+  it sends ShipSafe's fields and the masked snippet as the user prompt and
+  takes structured fields back. Every fallback now carries a `notice` saying
+  why no model text is shown.
+- `backend/app/fixes.py` - `Generate fix` for a code finding can use Gemini
+  too, through the same structured call.
+- `backend/app/main.py` - `GET /api/languages` now returns `provider`,
+  `model`, `notice_required`, `notice` and `notice_title` (never a key or a
+  base URL). `POST /api/ai/notice/acknowledge` records the acknowledgement.
+  Before it is acknowledged, the explainer returns ShipSafe's own text with
+  the notice and makes **no** model request, and `Generate fix` on a code
+  finding answers 409 with the notice.
+- `frontend/src/pages/FindingScreen.tsx` and `frontend/src/api.ts` - the
+  notice panel, the acknowledge button, the disabled `Generate fix` button
+  until the notice is read, and the model's failure message shown with the
+  built-in text.
+- `.env.example`, `backend/requirements.txt` (`google-genai==2.8.0`),
+  `README.md`, `docs/ShipSafe-Blueprint.md` sections 5, 7 and 8.
+- Tests: `backend/tests/test_gemini.py` (28), `backend/tests/test_gemini_api.py`
+  (10), one browser journey in `frontend/tests/states.spec.ts`, and one new
+  field in the existing explanation-shape test.
+- `backend/tests/conftest.py` now clears `GEMINI_*` and `AI_*` from the
+  environment before each test client is built, so a developer's exported key
+  cannot turn a built-in-text test into a network call.
+
+**What worked**
+- The whole suite passes: `791 passed` in `backend/`; Semgrep rule tests
+  `15/15`; `tsc --noEmit` and `vite build` clean; all 114 browser journeys
+  pass at 360 px and 1280 px against a running server.
+- With the **real** `google-genai` SDK pointed at a local stand-in for
+  Google's endpoint (real client, real request, real function-calling config,
+  real parsing): a forced function call came back and was used; the request
+  body carried `toolConfig.functionCallingConfig.mode=ANY` and one function
+  declaration; a real 429 on the wire became the rate-limit message; a real
+  503 became the unreachable message; a prose reply became the invalid-reply
+  message; a server that never answered became the timeout message at the
+  1 s timeout used for the trial.
+- The key goes to Google only in the `x-goog-api-key` request header. It was
+  not in the request body, not in the server log, not in `/api/languages`, and
+  not in the SQLite file. `git grep` finds no key-shaped string in tracked
+  files.
+- End to end against a running server with `GEMINI_API_KEY` set to a key that
+  is **not** real: the notice was reported as required; the explanation before
+  acknowledging was ShipSafe's own text with the notice; `Generate fix`
+  answered 409 with the notice; after acknowledging, two consecutive real
+  requests to Google's endpoint returned its 400 `API_KEY_INVALID`, which was
+  reported as "Gemini refused the request. Check that GEMINI_API_KEY is valid
+  and that GEMINI_MODEL names a model your project can use."
+- Scanning with no key: a scan of a ZIP returned `Do not ship`, the
+  explanation was built-in text with no notice, and `/api/languages` reported
+  no model. In a separate process with every `google` import refused, the same
+  scan and explanation still worked, so scanning does not depend on the SDK
+  being installed.
+- The documented install sequence was run for real in a fresh virtualenv:
+  backend requirements, then Semgrep, then the FastAPI re-pin. The result was
+  `google-genai 2.8.0`, `pydantic 2.10.4`, `fastapi 0.115.6`,
+  `starlette 0.41.3`, `semgrep 1.190.0`, all importable.
+
+**Errors**
+1. Installing the current `google-genai` (3.12.0) moved `pydantic` from
+   2.10.4 to 2.14.4, which is outside FastAPI 0.115.6's pin. The newest SDK
+   that still accepts `pydantic>=2.9.0` is 2.8.0; 2.9.0 and later require
+   `pydantic>=2.12.5`.
+2. First real call to Google's endpoint failed with
+   `RuntimeError('Cannot send a request, as the client has been closed.')`,
+   reported as "could not be reached". Cause: the SDK closes a client as soon
+   as nothing refers to it, and the client was created inside the request
+   expression. Every call after the first failed the same way.
+3. `test_the_explanation_shape_is_fixed` failed after `notice` was added to
+   the response, because the test asserted the old exact key set.
+4. `test_an_injected_comment_cannot_turn_a_hijacked_answer_into_a_claim`
+   failed because the first wording of the rejection notice contained the
+   word "safe", and the test forbids that word anywhere in the response.
+5. `test_generate_fix_sends_nothing_before_the_notice` failed with "This scan
+   was of an uploaded ZIP..." because the test picked `findings[0]`, which was
+   not the risky-code finding.
+6. The first version of `test_a_scan_with_no_key_never_loads_the_sdk` failed
+   because an earlier test in the same process had already imported the SDK.
+7. One browser run reported a failure in "Copy prompt puts the prompt on the
+   clipboard" on desktop: the copied text included a "Suggested change" line
+   that was not in the prompt read a moment earlier. It passed on the phone
+   project in the same run, passed three times in a row when run alone, and
+   the full suite passed on the next run.
+8. A trial server started for the end-to-end check could not be stopped: the
+   shell refused `kill` and `pkill` on the process, and `pkill -f app.main`
+   was rejected as possibly belonging to another project. It is still
+   listening on port 8098 (pid 44427) with a throwaway password and database.
+
+**Fixes**
+1. Pinned `google-genai==2.8.0` and recorded why in `requirements.txt` and in
+   the README's known limitations.
+2. The provider now builds its client into a local variable, keeps it alive
+   for the whole request, and closes it in a `finally` block. A client handed
+   in by a caller is never closed.
+   `test_a_client_shipsafe_builds_itself_is_closed_after_each_request` fails
+   on the old code and passes now. After the fix, three consecutive real calls
+   each reached Google and each got its own answer.
+3. Added `"notice"` to the expected keys and asserted it is empty by default.
+4. Reworded the notice to "The model's answer was not used because it made a
+   claim the scanners do not support. The built-in text is shown instead."
+5. The test now selects the finding whose scanner is `risky_code`.
+6. The check now runs in a subprocess with `google` imports blocked.
+7. Not changed. The test reads `pre code` and clicks Copy in two separate
+   steps, and the prompt is rebuilt between them; nothing in this task
+   changed `buildPrompt`. Recorded as an observed flake rather than a fix.
+8. Not fixed. Other servers started through the background shell were stopped
+   with `await_shell stop`; this one was started with a shell `&` and is not
+   tracked by a terminal id.
+
+**Retries**
+- The end-to-end trial was rerun on a fresh port after the client-lifetime fix
+  (8096, then 8094 for the browser suite).
+- The clipboard journey was rerun three times alone and once as part of the
+  full suite; all four passed.
+
+**Tests**
+- `cd backend && .venv/bin/python -m pytest -q`: 791 passed. That is 38 more
+  than the 753 of Task 18.
+- `.venv/bin/semgrep --test --metrics=off --config backend/app/rules backend/tests/risky_code`:
+  15/15.
+- `cd frontend && npm run build`: `tsc --noEmit` and `vite build` clean.
+- `cd frontend && npx playwright test`: 114 passed at both widths, against a
+  running backend on port 8094.
+- Real trial: the SDK against a local stand-in endpoint (happy path, 429, 503,
+  prose reply, timeout), the SDK against Google's real endpoint with an
+  invalid key, and a running server with the notice gate.
+
+**Not done, or worth knowing**
+- **No successful Gemini answer from Google has been observed.** No real API
+  key was available in this environment, so every real call used a key that
+  is not valid. What was observed from Google is the refusal and its correct
+  classification. The happy path was exercised only against a local stand-in
+  that speaks the same wire format.
+- The free-tier limits are not hard-coded anywhere. Google's rate-limit page
+  says the numbers depend on model and tier and are shown in AI Studio, so
+  ShipSafe reports a 429 rather than pretending to know the quota.
+- The model default (`gemini-3.5-flash-lite`) comes from Google's
+  documentation as read on the day of this task. Model names change; the
+  README says to re-read the model page before changing it.
+- A timeout is 20 s for both the explainer and `Generate fix`.
+- The notice is acknowledged per session in server memory. A restart asks
+  again, and the acknowledgement is not shared between sessions.
+- The notice is only required for Gemini, because only Gemini's free tier
+  carries this data-use condition. An OpenAI-compatible provider is unchanged.
+- The blueprint was updated rather than contradicted: it now names Gemini as
+  a provider, the notice, and the key rule.

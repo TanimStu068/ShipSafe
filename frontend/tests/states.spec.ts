@@ -186,4 +186,54 @@ test.describe("States", () => {
     ).toBeVisible();
     await expect(page.getByRole("heading", { name: "Fix with Puku" })).toBeVisible();
   });
+
+  test("The free-tier notice is shown before anything is sent to Gemini", async ({ page }) => {
+    await scanZip(page, riskyZip());
+
+    // The routes stand in for a server that has Gemini configured. They are
+    // installed before the Finding screen opens, so its first requests are
+    // already answered this way.
+    let acknowledged = false;
+    await page.route("**/api/languages", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          languages: ["en", "bn"],
+          ai_configured: true,
+          provider: "gemini",
+          model: "gemini-3.5-flash-lite",
+          notice_required: !acknowledged,
+          notice:
+            "On the free tier Google may use the submitted content to improve its products, and human reviewers may read it. Do not send private or customer code.",
+          notice_title: "Gemini free tier: Google may use and review what is sent",
+        }),
+      }),
+    );
+    await page.route("**/api/ai/notice/acknowledge", (route) => {
+      acknowledged = true;
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ status: "acknowledged" }),
+      });
+    });
+
+    await page.getByRole("button", { name: /Open finding/ }).first().click();
+
+    await expect(
+      page.getByText("Gemini free tier: Google may use and review what is sent"),
+    ).toBeVisible();
+    await expect(page.getByRole("alert").first()).toContainText(
+      "Do not send private or customer code.",
+    );
+    // Generate fix is held back until the notice has been read.
+    await expect(page.getByRole("button", { name: "Generate fix" })).toBeDisabled();
+
+    await page.getByRole("button", { name: "I understand, use Gemini" }).click();
+    await expect(
+      page.getByText("Gemini free tier: Google may use and review what is sent"),
+    ).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Generate fix" })).toBeEnabled();
+  });
 });

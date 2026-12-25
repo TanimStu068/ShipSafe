@@ -3,6 +3,12 @@ uvicorn[standard]==0.34.0
 pydantic==2.10.4
 python-multipart==0.0.37
 
+# Optional Gemini provider, through Google's official SDK. Pinned to 2.8.0
+# because that is the newest release that still accepts pydantic 2.10.4, the
+# version FastAPI 0.115.6 is pinned to. Scanning never imports it: with no
+# GEMINI_API_KEY the module is not loaded and no request is made.
+google-genai==2.8.0
+
 # Test-only dependencies
 pytest==8.3.4
 httpx==0.28.1

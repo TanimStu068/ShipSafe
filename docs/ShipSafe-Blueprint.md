@@ -45,7 +45,24 @@ Never say "safe" or "secure". A clean scan only covers what ShipSafe checks.
   dependency upgrade is decided by a rule and never by a model.
 - The AI **never** decides the verdict and never changes findings.
 - Secrets are masked before anything is sent. Code is treated as data, never as instructions.
-- Any compatible model API can be set with AI_BASE_URL, AI_API_KEY and AI_MODEL. Without it, built-in explanations are shown. Ask Poridhi whether they provide an API for Puku models.
+- **Gemini is one supported provider**, through Google's official `google-genai`
+  SDK. It is set with `GEMINI_API_KEY` and `GEMINI_MODEL` in `.env`, read by the
+  server only: never in the browser, never in a log, never in git. The model
+  must support function calling, and the answer is asked for as one forced
+  function call, so its shape is checked by the API rather than guessed. The
+  default is the free-tier model named in Google's own model documentation; the
+  model names are read from that documentation, not from memory.
+- A rate limit, a timeout and an unusable reply each produce their own plain
+  message, and ShipSafe's own text is shown instead. Scanning never needs a
+  key and works with no model configured at all.
+- **Free-tier notice before first use.** On the free tier Google may use
+  submitted content to improve its products and human reviewers may read and
+  annotate it. ShipSafe therefore shows a notice before the first Gemini
+  request and sends nothing until the reader acknowledges it. Private or
+  customer code must not be sent.
+- Any compatible model API can also be set with AI_BASE_URL, AI_API_KEY and
+  AI_MODEL. Without either, built-in explanations are shown. Ask Poridhi
+  whether they provide an API for Puku models.
 
 **Generate fix.** The Finding screen offers a candidate patch for one finding.
 The repository is re-read from the same validated source the scan came from, the
@@ -81,6 +98,8 @@ Browser / CLI / GitHub Action
           |
    fetch code -> 4 scanners -> findings -> verdict
                                   |-> AI explainer (optional)
+                                  |     Gemini via google-genai, or
+                                  |     any OpenAI-compatible model API
           |
         SQLite
 ```
@@ -149,6 +168,15 @@ shipsafe/
 - Accept only https://github.com URLs, or a ZIP. Block path tricks and symlinks. Limit size, file count and time.
 - Do not use configuration or rule files from the scanned project.
 - Mask secrets in the database, logs, API and screen.
+- **A model key stays on the server.** `GEMINI_API_KEY` and `GEMINI_MODEL` are
+  read from the server environment only. They are never put in the browser
+  bundle, never written to a log, never returned by an API response, and never
+  committed. Only the provider name and the model name are ever returned.
+- **Nothing is sent to a free-tier model without a notice.** On the Gemini free
+  tier Google may use submitted content to improve its products and human
+  reviewers may read and annotate it. ShipSafe shows that notice before the
+  first request and sends nothing until it is acknowledged, so private or
+  customer code is not sent by accident. A scan never needs a model.
 - Password on the web app and a rate limit, because the Load Balancer URL is public.
 - A leaked secret must be **changed at its provider**. Deleting it from code is not enough, since Git history keeps it. A scan reads current files only; the optional history scan below reads commits.
 - **Deep history scan (optional).** `shipsafe scan <folder> --history` walks the

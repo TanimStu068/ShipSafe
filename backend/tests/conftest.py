@@ -20,6 +20,18 @@ def client_factory(tmp_path):
     """Build a TestClient with a chosen APP_PASSWORD and a throwaway database."""
     created: list[TestClient] = []
 
+    # A developer machine may have Gemini or an OpenAI-compatible model
+    # exported. Tests must see the same empty environment on every machine, or
+    # a real key would turn a built-in-text test into a network call.
+    for name in (
+        "GEMINI_API_KEY",
+        "GEMINI_MODEL",
+        "AI_BASE_URL",
+        "AI_API_KEY",
+        "AI_MODEL",
+    ):
+        os.environ.pop(name, None)
+
     def build(password: str | None = TEST_PASSWORD) -> TestClient:
         if password is None:
             os.environ.pop(TEST_APP_PASSWORD_ENV, None)

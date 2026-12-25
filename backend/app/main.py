@@ -11,6 +11,7 @@ import logging
 import re
 import threading
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from fastapi import FastAPI, File, HTTPException, Request, Response, UploadFile, status
 from fastapi.responses import FileResponse, JSONResponse
@@ -26,7 +27,8 @@ from .auth import (
     require_login,
     set_session_cookie,
 )
-from .ai import explain_finding
+from .ai import Explanation, builtin_explanation, explain_finding
+from .consent import NOTICE as AI_NOTICE, NOTICE_TITLE as AI_NOTICE_TITLE, AiConsentStore
 from .config import (
     EXPLAIN_MAX_REQUESTS,
     EXPLAIN_WINDOW_SECONDS,
@@ -38,6 +40,7 @@ from .config import (
     VERSION,
     database_path,
     load_ai_settings,
+    load_gemini_settings,
     load_settings,
 )
 from .db import ScanStore
@@ -45,7 +48,7 @@ from .compare import compare_scans
 from .demo import DemoUnavailable, generate_demo_tree, is_demo_source
 from .explanations import LANGUAGES, normalise_language, rule_help
 from .fetch import IntakeError, SourceTree, load_from_github, load_from_zip
-from .fixes import FixStore, generate_fix
+from .fixes import DEPENDENCY_SCANNERS, FixStore, generate_fix
 from .models import Finding, ScannerName, Severity
 from .progress import ScanJobStore
 from .scan import run_scanners
@@ -73,6 +76,38 @@ def _registries(app: FastAPI) -> dict[str, object]:
     """The registry clients a fix may use, or an empty mapping for the real ones."""
     configured = getattr(app.state, "fix_registries", None)
     return configured if isinstance(configured, dict) else {}
+
+
+def _ai_provider() -> tuple[str, str]:
+    """Which model provider is configured, and the model name it will use.
+
+    Gemini is checked first. Only names are returned here; no key and no base
+    URL ever leaves the server.
+    """
+    gemini = load_gemini_settings()
+    if gemini.configured:
+        return "gemini", gemini.model
+    openai = load_ai_settings()
+    if openai.configured:
+        return "openai", openai.model
+    return "", ""
+
+
+def _ai_notice_pending(app: FastAPI, session: str) -> bool:
+    """True when Gemini is configured and this session has not read the notice."""
+    provider, _ = _ai_provider()
+    return provider == "gemini" and not app.state.ai_consent.has_acknowledged(session)
+
+
+def _notice_only_explanation(record: dict[str, Any], language: str) -> Explanation:
+    """ShipSafe's own text, with the notice, and no model request at all.
+
+    This is what a reader sees before acknowledging the free-tier notice: the
+    finding is still explained by ShipSafe, and nothing has been sent anywhere.
+    """
+    return replace(
+        builtin_explanation(str(record["rule"]), language), notice=AI_NOTICE
+    )
 
 
 def create_app() -> FastAPI:
@@ -118,6 +153,12 @@ def create_app() -> FastAPI:
     # HTTP transport is used, and only when AI_BASE_URL, AI_API_KEY and
     # AI_MODEL are all set.
     app.state.ai_transport = None
+    # Set by tests to stand in for the official Gemini SDK client. None means
+    # the real client is built from GEMINI_API_KEY and GEMINI_MODEL.
+    app.state.gemini_model = None
+    # The free-tier notice is shown before the first Gemini request, and
+    # nothing is sent until the reader acknowledges it.
+    app.state.ai_consent = AiConsentStore()
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next) -> Response:
@@ -417,7 +458,7 @@ def create_app() -> FastAPI:
         The answer carries ShipSafe's own fixed ``story`` for the rule as well,
         so the plain-language story is present whether or not a model is set.
         """
-        require_login(request, load_settings(), sessions)
+        session = require_login(request, load_settings(), sessions)
         record = store.get_finding(finding_id)
         if record is None:
             raise HTTPException(
@@ -427,25 +468,62 @@ def create_app() -> FastAPI:
         # cannot be used to spend the operator's model budget.
         _take_explain_slot(explain_limiter, request)
         language = normalise_language(payload.language)
+        # Before the notice has been read, nothing is sent: the reader gets
+        # ShipSafe's own text and the notice itself.
+        if _ai_notice_pending(app, session):
+            return _notice_only_explanation(record, language).as_dict()
+        gemini = load_gemini_settings()
+        model = app.state.gemini_model
+        if model is None and not gemini.configured:
+            gemini = None
+        # A transport set on the app is a test double for the OpenAI-compatible
+        # provider, so Gemini is used only when there is none.
+        transport = app.state.ai_transport
+        if model is None and gemini is not None and transport is not None:
+            gemini = None
         explanation = explain_finding(
             _finding_from_record(record),
             language,
             settings=load_ai_settings(),
-            transport=app.state.ai_transport,
+            transport=transport,
+            gemini=gemini,
+            model=model,
         )
         return explanation.as_dict()
 
     @app.get(f"{API_PREFIX}/languages")
     def languages(request: Request) -> dict[str, object]:
-        """The languages the explainer can write in, and whether a model is set."""
-        require_login(request, load_settings(), sessions)
-        settings = load_ai_settings()
+        """The languages the explainer can write in, and which model is set.
+
+        Only the provider name and the model name are returned. The key and the
+        base URL never leave the server.
+        """
+        session = require_login(request, load_settings(), sessions)
+        provider, model = _ai_provider()
+        configured = bool(provider)
         return {
             "languages": list(LANGUAGES),
-            "ai_configured": settings.configured,
+            "ai_configured": configured,
+            "provider": provider,
             # The model name is safe to show; the key and base URL are not.
-            "model": settings.model if settings.configured else "",
+            "model": model if configured else "",
+            # The notice is shown before the first Gemini request.
+            "notice_required": provider == "gemini"
+            and not app.state.ai_consent.has_acknowledged(session),
+            "notice": AI_NOTICE if provider == "gemini" else "",
+            "notice_title": AI_NOTICE_TITLE if provider == "gemini" else "",
         }
+
+    @app.post(f"{API_PREFIX}/ai/notice/acknowledge")
+    def acknowledge_ai_notice(request: Request) -> dict[str, str]:
+        """Record that this session read the free-tier notice.
+
+        The acknowledgement is held in memory for the session, so a restart
+        asks again rather than assuming a notice nobody has seen.
+        """
+        session = require_login(request, load_settings(), sessions)
+        app.state.ai_consent.acknowledge(session)
+        return {"status": "acknowledged"}
 
     @app.post(f"{API_PREFIX}/findings/{{finding_id}}/fix")
     def generate_finding_fix(finding_id: str, request: Request) -> dict[str, object]:
@@ -456,7 +534,7 @@ def create_app() -> FastAPI:
         only offered when the finding is gone from the rescan of the copy, no
         new finding appeared, and both scans finished completely.
         """
-        require_login(request, load_settings(), sessions)
+        session = require_login(request, load_settings(), sessions)
         record = store.get_finding(finding_id)
         if record is None:
             raise HTTPException(
@@ -467,14 +545,36 @@ def create_app() -> FastAPI:
         _take_explain_slot(fix_limiter, request)
         _take_fix_slot(fix_slots)
         try:
+            # Nothing is sent to Gemini until the notice has been read. A
+            # dependency upgrade is decided by a rule and sends nothing, so it
+            # is never held back by the notice.
+            needs_model = str(record.get("scanner", "")) not in DEPENDENCY_SCANNERS
+            if needs_model and _ai_notice_pending(app, session):
+                if not load_ai_settings().configured:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT, detail=AI_NOTICE
+                    )
+                gemini, model = None, None
+            else:
+                gemini = load_gemini_settings()
+                model = app.state.gemini_model
+                if model is None and not gemini.configured:
+                    gemini = None
             tree = _tree_for_rescan(store, str(record["scan_id"]))
             registries = _registries(app)
+            # A transport set on the app is a test double for the
+            # OpenAI-compatible provider, so Gemini is used only without one.
+            transport = app.state.ai_transport
+            if model is None and gemini is not None and transport is not None:
+                gemini = None
             result = generate_fix(
                 record,
                 tree,
                 settings=load_ai_settings(),
                 store=app.state.fix_store,
-                transport=app.state.ai_transport,
+                transport=transport,
+                gemini=gemini,
+                model=model,
                 npm=registries.get("npm"),
                 pypi=registries.get("pypi"),
                 osv=registries.get("osv"),

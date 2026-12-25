@@ -127,7 +127,7 @@ flowchart TD
   Verdict --> Store["SQLite"]
   Store --> API
   API --> Explainer["Optional explainer"]
-  Explainer --> Model["OpenAI-compatible model API"]
+  Explainer --> Model["Gemini via google-genai, or an OpenAI-compatible model API"]
 ```
 
 The FastAPI process serves both `/api/*` and the built React application from `frontend/dist`. The CLI uses the same scanner modules without the web server or SQLite.
@@ -212,6 +212,15 @@ flowchart TD
   Builtin --> Show
 ```
 
+Two providers can be configured, and either can be left unset. Scanning needs neither.
+
+| Provider | Set with | How the answer arrives |
+|---|---|---|
+| **Gemini**, through Google's official [`google-genai`](https://googleapis.github.io/python-genai/) SDK | `GEMINI_API_KEY`, and `GEMINI_MODEL` | One forced function call: the answer's fields are the parameters of a declared function, and the arguments of that call are the answer |
+| **Any OpenAI-compatible API** | `AI_BASE_URL`, `AI_API_KEY`, `AI_MODEL` | JSON in the assistant message |
+
+When both are set, Gemini is used. `GEMINI_MODEL` is optional and defaults to `gemini-3.5-flash-lite`, which Google's model documentation lists as available on the free tier with function calling supported. Model names change, so read [Google's model page](https://ai.google.dev/gemini-api/docs/models) before changing the default rather than trusting this line.
+
 The explainer:
 
 - reads the finding from SQLite by ID; a client cannot supply its own snippet;
@@ -222,7 +231,31 @@ The explainer:
 - falls back to ShipSafe's English or Bangla text when no model is configured or the model fails;
 - is rate-limited per client address.
 
-The API key is read from the environment and is sent only in the `Authorization` header. It is not logged, stored, or returned.
+### Failures say what happened
+
+A model that is configured but cannot answer never leaves the reader guessing. Each case has its own message, shown with ShipSafe's own text:
+
+| Case | Message |
+|---|---|
+| Rate limit (HTTP 429) | Gemini's rate limit was reached, so no model text was produced. Wait a minute and try again, or read ShipSafe's own built-in text. |
+| Timeout (20 s) | Gemini did not answer in time, so no model text was produced. Try again, or read ShipSafe's own built-in text. |
+| Unusable reply (prose, wrong function, wrong argument shape) | Gemini answered in a shape ShipSafe cannot use, so no model text was produced. ShipSafe's own built-in text is shown instead. |
+| Refused (bad key or model) | Gemini refused the request. Check that `GEMINI_API_KEY` is valid and that `GEMINI_MODEL` names a model your project can use. |
+| Unreachable | Gemini could not be reached, so no model text was produced. Check the server's network connection, or read ShipSafe's own built-in text. |
+
+No message contains the key or the request. A rate limit is reported rather than retried, because a retry loop spends a reader's wait on a quota that is already exhausted.
+
+### The free-tier notice
+
+On the Gemini free tier Google may use submitted content to improve its products, and human reviewers may read and annotate it. Google's [Gemini API Additional Terms](https://ai.google.dev/gemini-api/terms) say so for unpaid services, and say not to submit sensitive or confidential information.
+
+ShipSafe therefore shows a notice on the Finding screen **before the first Gemini request** and sends nothing until the reader acknowledges it:
+
+> Before ShipSafe sends anything to Gemini: on the free tier Google may use the submitted content to improve its products, and human reviewers may read and annotate it. Do not send private or customer code. ShipSafe sends only a masked finding, never a whole repository, and secrets are masked before anything leaves the server.
+
+Until it is acknowledged, the explanation is ShipSafe's own text and no request is made. **Generate fix** is held back as well, because it would also send a masked finding. A dependency upgrade is decided by a rule and sends nothing, so it is never held back. The acknowledgement is kept per session in server memory, so a restart asks again. Scanning never asks for it: a scan uses no model at all.
+
+The API key is read from the environment and is sent only in a request header. It is not logged, stored, or returned. `/api/languages` returns only the provider name and the model name.
 
 ## How Generate fix works
 
@@ -245,7 +278,7 @@ flowchart TD
 What it does:
 
 - **Dependency upgrades use rules, never a model.** A published advisory names the version that fixes it. ShipSafe rewrites the manifest line to the first published version that the advisory service reports no advisory for, because one dependency can carry several advisories at once. A package finding no rule can decide — a missing package, a similar name, an install script — is refused with a reason.
-- **Code findings use the configured AI API.** The model is asked for a replacement for one line and nothing else, with the surrounding lines masked. With no `AI_BASE_URL`, `AI_API_KEY` and `AI_MODEL`, no code fix is produced.
+- **Code findings use the configured AI API.** The model is asked for a replacement for one line and nothing else, with the surrounding lines masked. With neither `GEMINI_API_KEY` nor all three of `AI_BASE_URL`, `AI_API_KEY` and `AI_MODEL`, no code fix is produced and the reason says which settings to set. With Gemini, the replacement is asked for as one forced function call, and a rate limit, timeout or unusable reply is refused with the same clear message the explainer uses.
 - **Secrets are masked before anything is sent.** A line that itself holds a secret is refused outright, because a patch that removed it would still carry the value. A patch that would put a secret into its own diff is refused too.
 - **The change is applied to a temporary copy only.** The repository is re-read from the same validated source the scan came from, one file is copied, and the copy is discarded afterwards. The original tree is never written.
 - **Syntax is checked; nothing is executed.** Python is parsed in-process. JavaScript is parsed by `node --check` on ShipSafe's own temporary copy. TypeScript, JSX and every other file kind are refused, because ShipSafe cannot parse them.
@@ -310,6 +343,8 @@ ShipSafe/
 │   │   ├── verdict.py               Blueprint verdict rules
 │   │   ├── masking.py               Secret masking
 │   │   ├── ai.py                    Optional model explainer
+│   │   ├── gemini.py                Gemini provider on Google's google-genai SDK
+│   │   ├── consent.py               Free-tier notice and its acknowledgement
 │   │   ├── fixes.py                  Generate fix: rules, model, temp copy, rescan
 │   │   ├── explanations.py          Built-in English and Bangla text
 │   │   ├── stories.py                Fixed plain story per rule, English and Bangla
@@ -407,8 +442,12 @@ A fresh clone was exercised with exactly these dependency and build stages. The 
 | `AI_BASE_URL` | No | empty | OpenAI-compatible API base URL |
 | `AI_API_KEY` | No | empty | Model API key |
 | `AI_MODEL` | No | empty | Model name |
+| `GEMINI_API_KEY` | No | empty | Gemini API key, used by the server only |
+| `GEMINI_MODEL` | No | `gemini-3.5-flash-lite` | Gemini model; must support function calling |
 
-All three AI variables must be set before the model explainer is used. With any missing, ShipSafe returns its built-in explanation and makes no model request.
+All three `AI_*` variables must be set before the OpenAI-compatible explainer is used. `GEMINI_API_KEY` alone is enough for Gemini. With neither, ShipSafe returns its built-in explanation and makes no model request; scanning is unaffected.
+
+Both Gemini variables are read by the server only. They are never placed in the browser bundle, never written to a log, never returned by an API response, and never committed: `.env` is ignored by Git.
 
 Copy `.env.example` to `.env` for local settings. `.env`, SQLite databases, virtual environments, frontend build output, and the generated demo app are ignored by Git.
 
@@ -801,7 +840,8 @@ All routes except health and login require the session cookie.
 | `POST` | `/api/findings/{finding_id}/explain` | Explain one stored finding |
 | `POST` | `/api/findings/{finding_id}/fix` | Generate a candidate patch for one stored finding |
 | `GET` | `/api/fixes/{fix_id}/patch` | Download a patch that passed its rescan |
-| `GET` | `/api/languages` | Report languages and model configuration |
+| `GET` | `/api/languages` | Report languages, provider, model name, and whether the notice is still required |
+| `POST` | `/api/ai/notice/acknowledge` | Record that this session read the free-tier notice |
 
 Security headers include a strict Content-Security-Policy, `X-Content-Type-Options`, `X-Frame-Options`, and `Referrer-Policy`. `/api/*` responses use `Cache-Control: no-store`.
 
@@ -899,6 +939,8 @@ The Generate fix task adds `backend/tests/test_fixes.py` and two browser journey
 
 The deep history scan adds `backend/tests/test_history.py`. See the Task 14 entry in the same report for the recorded runs and the real trial.
 
+The Gemini task adds `backend/tests/test_gemini.py`, `backend/tests/test_gemini_api.py` and one browser journey for the free-tier notice. See the Task 19 entry in the same report for the recorded runs and the real trial.
+
 ## Poridhi lab deployment
 
 Blueprint section 10 defines this lab flow:
@@ -938,6 +980,9 @@ The fresh-clone run exposed one documentation/demo mismatch: the generator print
 - The npm “very new” check can be unavailable when a package's full metadata exceeds the response cap.
 - The similar-name check uses a bounded list of popular packages, not the entire registry.
 - The model explainer has been exercised against a local OpenAI-compatible test API, not a specific production provider.
+- The Gemini provider has been exercised with the real `google-genai` SDK against a local stand-in for Google's endpoint, and against Google's real endpoint with a key that is not a real one. **No real Gemini key was available, so no successful model answer from Google has been observed.** The free-tier model name, its function-calling support, and the data-use terms were read from Google's documentation on the day this was written.
+- Gemini is pinned to `google-genai==2.8.0` because that is the newest release that still accepts `pydantic==2.10.4`, which FastAPI 0.115.6 pins. A newer SDK requires pydantic 2.12.5 or later and cannot be installed without moving FastAPI's pin.
+- The free-tier notice is acknowledged per session in server memory. A restart asks again, and the acknowledgement is not shared between sessions.
 - Generate fix needs a model for any code finding. Dependency upgrades are rule-based and work without one.
 - Generate fix checks syntax for Python and plain JavaScript only. TypeScript and JSX findings are refused with a reason rather than offered a patch ShipSafe could not parse.
 - A patch is offered for a finding in one file. It does not follow a fix that must change another file as well.

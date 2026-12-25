@@ -93,12 +93,23 @@ export type Explanation = {
    * never written by a model, so it is the same with or without AI configured.
    */
   story: RuleStory;
+  /**
+   * Why no model text is shown, when a model was configured but could not
+   * answer, or answered with something ShipSafe will not show. Empty otherwise.
+   */
+  notice: string;
 };
 
 export type Languages = {
   languages: Language[];
   ai_configured: boolean;
+  /** "gemini", "openai", or "" when no model is configured. */
+  provider: string;
   model: string;
+  /** True until this session has acknowledged the free-tier data-use notice. */
+  notice_required: boolean;
+  notice: string;
+  notice_title: string;
 };
 
 /**
@@ -310,6 +321,15 @@ export function explainFinding(
 
 export function getLanguages(): Promise<Languages> {
   return request<Languages>("/api/languages");
+}
+
+/**
+ * Record that this session read the notice about what the free Gemini tier does
+ * with submitted content. The server sends nothing to Gemini until this has
+ * been called.
+ */
+export function acknowledgeAiNotice(): Promise<{ status: string }> {
+  return request<{ status: string }>("/api/ai/notice/acknowledge", { method: "POST" });
 }
 
 /**

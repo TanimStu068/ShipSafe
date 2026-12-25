@@ -32,6 +32,12 @@ AI_BASE_URL_ENV = "AI_BASE_URL"
 AI_API_KEY_ENV = "AI_API_KEY"
 AI_MODEL_ENV = "AI_MODEL"
 
+# Optional Gemini provider (blueprint section 5). Both must be set for Gemini
+# to be used. The key is read from the server environment only, so it is never
+# in the browser bundle, a log line, or git.
+GEMINI_API_KEY_ENV = "GEMINI_API_KEY"
+GEMINI_MODEL_ENV = "GEMINI_MODEL"
+
 # Intake limits (blueprint section 8: "Limit size, file count and time").
 # The blueprint gives no numbers, so these are ShipSafe's own defaults and are
 # reported in docs/PUKU_FIELD_REPORT.md as a blueprint gap.
@@ -98,6 +104,18 @@ class AiSettings:
         return f"{self.base_url.rstrip('/')}/chat/completions"
 
 
+@dataclass(frozen=True)
+class GeminiSettings:
+    """Where Gemini lives. Read from the environment only."""
+
+    api_key: str
+    model: str
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.api_key and self.model)
+
+
 def database_path() -> Path:
     """SQLite file location. ``*.db`` is ignored by git."""
     configured = os.environ.get("SHIPSAFE_DB")
@@ -125,4 +143,18 @@ def load_ai_settings() -> AiSettings:
         base_url=os.environ.get(AI_BASE_URL_ENV, "").strip(),
         api_key=os.environ.get(AI_API_KEY_ENV, "").strip(),
         model=os.environ.get(AI_MODEL_ENV, "").strip(),
+    )
+
+
+def load_gemini_settings() -> GeminiSettings:
+    """Read the Gemini settings from the environment on every call.
+
+    ``GEMINI_MODEL`` is optional: with only ``GEMINI_API_KEY`` set, the model
+    named in Google's documentation for the free tier is used.
+    """
+    from .gemini import DEFAULT_GEMINI_MODEL
+
+    return GeminiSettings(
+        api_key=os.environ.get(GEMINI_API_KEY_ENV, "").strip(),
+        model=os.environ.get(GEMINI_MODEL_ENV, "").strip() or DEFAULT_GEMINI_MODEL,
     )

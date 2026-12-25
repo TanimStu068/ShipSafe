@@ -432,8 +432,11 @@ def test_the_explanation_shape_is_fixed() -> None:
         "source",
         "language",
         "story",
+        "notice",
     }
     assert set(result.as_dict()["story"]) == {"wrong", "attack", "fix"}
+    # No notice is shown when there is nothing to tell the reader.
+    assert result.as_dict()["notice"] == ""
 
 
 def test_the_story_is_shipsafes_own_text_even_when_a_model_answers() -> None:
