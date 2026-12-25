@@ -68,7 +68,12 @@ EXPLAIN_MAX_REQUESTS = 60
 EXPLAIN_WINDOW_SECONDS = 60
 
 # Directories that are never read from a scanned project.
-IGNORED_DIR_NAMES = frozenset({".git", "node_modules", ".venv", "venv", "__pycache__"})
+# ``.shipsafe`` holds ShipSafe's own scan snapshot and the backups made before
+# a local patch is applied. It is never scanned: a backup is a copy of code
+# ShipSafe already read, and counting it again would double every finding.
+IGNORED_DIR_NAMES = frozenset(
+    {".git", "node_modules", ".venv", "venv", "__pycache__", ".shipsafe"}
+)
 
 
 @dataclass(frozen=True)

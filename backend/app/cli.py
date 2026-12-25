@@ -40,6 +40,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from .apply import ApplyError, apply_patch, undo as undo_apply, write_snapshot
 from .config import VERSION
 from .fetch import IntakeError, load_from_folder
 from .guard import GuardError, add_ignore, install_hook
@@ -174,6 +175,16 @@ def scan_folder(
         tree = load_from_folder(folder)
     except IntakeError as error:
         return refused_report(folder, error.message), EXIT_INCOMPLETE
+
+    # Record what this scan read, so `shipsafe fix` can prove afterwards that
+    # the file it is about to change is still the file that was scanned.
+    try:
+        write_snapshot(Path(folder).resolve(), tree)
+    except OSError:
+        sys.stderr.write(
+            "shipsafe: could not record the scan snapshot, so `shipsafe fix` "
+            "will refuse to change files in this folder.\n"
+        )
 
     # Every secret value in the tree, kept only for the length of this call.
     # The report is redacted with it before it is returned, so a value that one
@@ -467,6 +478,31 @@ def _build_parser() -> argparse.ArgumentParser:
         help=f"stop after this much time (default {DEFAULT_MAX_SECONDS:g})",
     )
 
+    fix = commands.add_parser(
+        "fix",
+        help="apply a ShipSafe patch to this folder, after backing the file up",
+        description=(
+            "Apply a patch ShipSafe generated to the folder you are standing in. "
+            "The file is backed up first, the patch is refused if the file changed "
+            "since the scan, and the folder is scanned again afterwards. Nothing is "
+            "pushed anywhere."
+        ),
+        epilog=EXIT_CODE_HELP,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    fix.add_argument("patch", help="the .patch file downloaded from ShipSafe")
+
+    commands.add_parser(
+        "undo",
+        help="restore the files of the most recent `shipsafe fix`",
+        description=(
+            "Put back the files of the most recent `shipsafe fix` in the folder "
+            "you are standing in, then scan the folder again."
+        ),
+        epilog=EXIT_CODE_HELP,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+
     guard = commands.add_parser(
         "guard",
         help="install and maintain the git pre-push guard",
@@ -583,8 +619,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _add(arguments)
     if arguments.command == "guard":
         return _guard(arguments)
+    if arguments.command == "fix":
+        return _fix(arguments)
+    if arguments.command == "undo":
+        return _undo(arguments)
     if arguments.command != "scan":  # pragma: no cover - argparse requires a command
-        parser.error("the only commands are scan, guard and add")
+        parser.error("the only commands are scan, fix, undo, guard and add")
 
     report, code = _scan(arguments.folder, arguments)
     _emit(report, arguments.output)
@@ -676,6 +716,43 @@ def _add(arguments: argparse.Namespace) -> int:
     stream = sys.stdout if result.exit_code == 0 else sys.stderr
     stream.write("\n".join(result.lines) + "\n")
     return result.exit_code
+
+
+def _report_after_change(action: str, files: list[str]) -> int:
+    """Say what was changed, then rescan the folder and print the summary."""
+    for name in files:
+        sys.stdout.write(f"shipsafe: {action} {name}\n")
+    report, code = scan_folder(".")
+    for line in summary_lines(report, code, _colour_enabled()):
+        sys.stdout.write(line + "\n")
+    return code
+
+
+def _fix(arguments: argparse.Namespace) -> int:
+    """Apply a downloaded patch to this folder, after a backup."""
+    try:
+        patch = Path(arguments.patch).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        sys.stderr.write(f"shipsafe: could not read {arguments.patch}\n")
+        return EXIT_USAGE
+    try:
+        result = apply_patch(Path.cwd(), patch)
+    except ApplyError as error:
+        sys.stderr.write(f"shipsafe: {error}\n")
+        return EXIT_USAGE
+    sys.stdout.write(f"shipsafe: backup {result.backup_id}\n")
+    sys.stdout.write("shipsafe: run `shipsafe undo` to put the file back.\n")
+    return _report_after_change("changed", result.files)
+
+
+def _undo(arguments: argparse.Namespace) -> int:
+    """Restore the files of the most recent `shipsafe fix`."""
+    try:
+        result = undo_apply(Path.cwd())
+    except ApplyError as error:
+        sys.stderr.write(f"shipsafe: {error}\n")
+        return EXIT_USAGE
+    return _report_after_change("restored", result.files)
 
 
 def _guard(arguments: argparse.Namespace) -> int:

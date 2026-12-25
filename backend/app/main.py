@@ -34,6 +34,13 @@ from .agent import (
     build_agent_model,
     run_agent,
 )
+from .artifacts import (
+    ArtifactUnavailable,
+    FixZipStore,
+    TemporaryTreeStore,
+    build_fixed_zip,
+    zip_filename,
+)
 from .ai import Explanation, builtin_explanation, explain_finding
 from .consent import NOTICE as AI_NOTICE, NOTICE_TITLE as AI_NOTICE_TITLE, AiConsentStore
 from .config import (
@@ -50,12 +57,19 @@ from .config import (
     load_gemini_settings,
     load_settings,
 )
+from .apply import ApplyError, apply_to_text, parse_patch
 from .db import ScanStore
 from .compare import compare_scans
 from .demo import DemoUnavailable, generate_demo_tree, is_demo_source
 from .explanations import LANGUAGES, normalise_language, rule_help
 from .fetch import IntakeError, SourceTree, load_from_github, load_from_zip
-from .fixes import DEPENDENCY_SCANNERS, FixStore, generate_fix
+from .fixes import (
+    DEPENDENCY_SCANNERS,
+    FixStore,
+    FixUnavailable,
+    _file_text,
+    generate_fix,
+)
 from .models import Finding, ScannerName, Severity
 from .progress import ScanJobStore
 from .scan import run_scanners
@@ -174,6 +188,11 @@ def create_app() -> FastAPI:
     # the button again reuses it instead of spending another model call.
     app.state.agent_jobs = AgentJobStore()
     app.state.verified_fixes = VerifiedFixStore()
+    # Uploaded code is kept in memory for a short expiry, so a patch and a fixed
+    # ZIP can be offered for a ZIP scan, and is deleted as soon as it expires or
+    # the cap pushes it out. Nothing is written to disk.
+    app.state.temp_trees = TemporaryTreeStore()
+    app.state.fix_zips = FixZipStore()
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next) -> Response:
@@ -288,7 +307,7 @@ def create_app() -> FastAPI:
             tree = load_from_zip(_read_upload(upload))
         else:
             tree = load_from_github(url or "")
-        return _store_scan(store, tree)
+        return _store_scan(store, tree, temp_trees=app.state.temp_trees)
 
     @app.post(f"{API_PREFIX}/scans/demo", status_code=status.HTTP_201_CREATED)
     def scan_demo(request: Request) -> dict[str, object]:
@@ -304,7 +323,7 @@ def create_app() -> FastAPI:
         _take_scan_slot(scan_slots)
         try:
             tree = generate_demo_tree()
-            return _store_scan(store, tree)
+            return _store_scan(store, tree, temp_trees=app.state.temp_trees)
         except DemoUnavailable as error:
             logger.error("the demo scan could not start")
             raise HTTPException(
@@ -348,7 +367,9 @@ def create_app() -> FastAPI:
 
         def work() -> None:
             try:
-                record = _store_scan(store, tree, on_scanner=report)
+                record = _store_scan(
+                    store, tree, on_scanner=report, temp_trees=app.state.temp_trees
+                )
             except Exception:
                 # The exception text can quote scanned content, so the client
                 # only ever sees ShipSafe's own wording.
@@ -392,7 +413,7 @@ def create_app() -> FastAPI:
         """
         require_login(request, load_settings(), sessions)
         tree = _tree_for_rescan(store, scan_id)
-        return _store_scan(store, tree)
+        return _store_scan(store, tree, temp_trees=app.state.temp_trees)
 
     @app.post(
         f"{API_PREFIX}/scans/{{scan_id}}/rescan/progress",
@@ -415,7 +436,9 @@ def create_app() -> FastAPI:
 
         def work() -> None:
             try:
-                record = _store_scan(store, tree, on_scanner=report)
+                record = _store_scan(
+                    store, tree, on_scanner=report, temp_trees=app.state.temp_trees
+                )
             except Exception:
                 logger.error("background rescan %s failed", job.job_id)
                 jobs.fail(job.job_id, "The scan could not be completed.")
@@ -575,7 +598,7 @@ def create_app() -> FastAPI:
                 model = app.state.gemini_model
                 if model is None and not gemini.configured:
                     gemini = None
-            tree = _tree_for_rescan(store, str(record["scan_id"]))
+            tree = _tree_for_fix(app, store, str(record["scan_id"]))
             registries = _registries(app)
             # A transport set on the app is a test double for the
             # OpenAI-compatible provider, so Gemini is used only without one.
@@ -598,6 +621,7 @@ def create_app() -> FastAPI:
             fix_slots.release()
         if result.passed:
             app.state.verified_fixes.add(finding_id, result)
+            _offer_fixed_zip(app, tree, result)
         return result.as_dict()
 
     @app.post(f"{API_PREFIX}/findings/{{finding_id}}/agent", status_code=status.HTTP_202_ACCEPTED)
@@ -638,7 +662,7 @@ def create_app() -> FastAPI:
 
         # Refuse a source ShipSafe cannot re-read before any model is asked
         # for or any repository is fetched.
-        _rescan_source(store, str(record["scan_id"]))
+        _fix_source_ready(app, store, str(record["scan_id"]))
 
         gemini = load_gemini_settings()
         model = app.state.gemini_model
@@ -661,7 +685,7 @@ def create_app() -> FastAPI:
 
         _take_fix_slot(fix_slots)
         try:
-            tree = _tree_for_rescan(store, str(record["scan_id"]))
+            tree = _tree_for_fix(app, store, str(record["scan_id"]))
         except BaseException:
             fix_slots.release()
             raise
@@ -714,6 +738,7 @@ def create_app() -> FastAPI:
                 fix_slots.release()
             if result.passed:
                 app.state.verified_fixes.add(finding_id, result)
+                _offer_fixed_zip(app, tree, result)
             app.state.agent_jobs.finish(job.job_id, result)
 
         threading.Thread(
@@ -746,6 +771,34 @@ def create_app() -> FastAPI:
         return Response(
             content=patch,
             media_type="text/x-diff",
+            headers={
+                "Content-Disposition": f'attachment; filename="{safe_filename(filename)}"',
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
+    @app.get(f"{API_PREFIX}/fixes/{{fix_id}}/zip")
+    def download_fixed_zip(fix_id: str, request: Request) -> Response:
+        """Download the fixed project as a ZIP.
+
+        The ZIP is built from the temporary copy ShipSafe held while the fix was
+        proven, and it expires with that copy. Nothing is ever pushed to the
+        reader's repository: the download is theirs to apply.
+        """
+        require_login(request, load_settings(), sessions)
+        entry = app.state.fix_zips.get(fix_id)
+        if entry is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=(
+                    "That fixed ZIP is no longer available, because the temporary "
+                    "copy of the code has expired. Generate the fix again."
+                ),
+            )
+        data, filename = entry
+        return Response(
+            content=data,
+            media_type="application/zip",
             headers={
                 "Content-Disposition": f'attachment; filename="{safe_filename(filename)}"',
                 "X-Content-Type-Options": "nosniff",
@@ -845,7 +898,8 @@ def _rescan_source(store: ScanStore, scan_id: str) -> str:
 
     The source comes from the stored scan, never from the request, so a rescan
     cannot be pointed at a different repository. An uploaded ZIP cannot be
-    rescanned: its files were deleted when the scan ended.
+    rescanned: there is nothing to fetch again, and the temporary copy ShipSafe
+    kept is only there long enough to offer a fix.
     """
     record = store.get_scan(scan_id)
     if record is None:
@@ -857,16 +911,16 @@ def _rescan_source(store: ScanStore, scan_id: str) -> str:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=(
-                "This scan was of ShipSafe's own demo app, which is deleted when "
-                "the scan ends. Press “Try a vulnerable app” to generate a new one."
+                "This scan was of ShipSafe's own demo app, whose temporary copy "
+                "has expired. Press “Try a vulnerable app” to generate a new one."
             ),
         )
     if not source.startswith("github:"):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=(
-                "This scan was of an uploaded ZIP, and uploaded code is deleted "
-                "when the scan ends. Upload the ZIP again to compare."
+                "This scan was of an uploaded ZIP, which cannot be fetched again. "
+                "Upload the ZIP again to compare."
             ),
         )
     return source
@@ -883,10 +937,51 @@ def _tree_for_rescan(store: ScanStore, scan_id: str) -> SourceTree:
         ) from error
 
 
+def _fix_source_ready(app: FastAPI, store: ScanStore, scan_id: str) -> None:
+    """Refuse a fix whose source cannot be read, before any model is asked.
+
+    An uploaded ZIP or the demo app is only fixable while the temporary copy
+    ShipSafe kept is still there. Once it has expired the answer is a refusal,
+    and nothing has been fetched or sent anywhere.
+    """
+    if app.state.temp_trees.get(scan_id) is not None:
+        return
+    _rescan_source(store, scan_id)
+
+
+def _tree_for_fix(app: FastAPI, store: ScanStore, scan_id: str) -> SourceTree:
+    """The tree a fix works on: the temporary copy if it is still held, else a fetch."""
+    cached = app.state.temp_trees.get(scan_id)
+    if cached is not None:
+        return cached
+    return _tree_for_rescan(store, scan_id)
+
+
+def _offer_fixed_zip(app: FastAPI, tree: SourceTree, result) -> None:
+    """Build the fixed ZIP for a patch that passed its rescan.
+
+    Nothing is pushed anywhere: the ZIP is a download the reader applies
+    themselves. It is held only as long as the temporary copy of the code.
+    """
+    if not result.passed or not result.diff:
+        return
+    try:
+        parsed = parse_patch(result.diff)
+        original = _file_text(tree, parsed.path)
+        new_text = apply_to_text(original, parsed)
+        data = build_fixed_zip(tree, parsed.path, new_text)
+    except (ApplyError, ArtifactUnavailable, FixUnavailable):
+        # The patch download is still offered; only the ZIP is missing.
+        return
+    app.state.fix_zips.add(result.fix_id, data, zip_filename(parsed.path))
+    result.zip_url = f"/api/fixes/{result.fix_id}/zip"
+
+
 def _store_scan(
     store: ScanStore,
     tree: SourceTree,
     on_scanner: Callable[[str, str], None] | None = None,
+    temp_trees: TemporaryTreeStore | None = None,
 ) -> dict[str, object]:
     result = run_scanners(tree, on_scanner=on_scanner)
     verdict = compute_verdict(
@@ -908,6 +1003,10 @@ def _store_scan(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="The scan could not be stored.",
         )
+    if temp_trees is not None:
+        # Held only for the short expiry of the store, and never written to
+        # disk, so a patch and a fixed ZIP can be offered for this scan.
+        temp_trees.put(scan_id, tree)
     return record
 
 

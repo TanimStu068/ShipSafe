@@ -524,11 +524,31 @@ def test_an_unknown_agent_job_is_404(logged_in: TestClient) -> None:
     assert logged_in.get("/api/agent/does-not-exist").status_code == 404
 
 
-def test_a_zip_scan_cannot_run_the_agent(logged_in: TestClient) -> None:
+def test_a_zip_scan_cannot_run_the_agent_once_its_copy_has_expired(
+    logged_in: TestClient,
+) -> None:
     report = scan_zip(logged_in, {"app/report.py": RISKY})
+    logged_in.app.state.temp_trees.delete(report["id"])
     response = logged_in.post(f"/api/findings/{report['findings'][0]['id']}/agent")
     assert response.status_code == 409
     assert "uploaded ZIP" in response.json()["detail"]
+
+
+def test_the_agent_runs_on_the_temporary_copy_of_a_zip_scan(
+    client_factory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An uploaded ZIP is fixable while ShipSafe still holds its temporary copy."""
+    model = ScriptedModel([edit()])
+    client = github_client(client_factory, monkeypatch, model)
+    report = scan_zip(client, {"app/report.py": RISKY})
+    risky = [item for item in report["findings"] if item["scanner"] == "risky_code"][0]
+
+    started = client.post(f"/api/findings/{risky['id']}/agent")
+    assert started.status_code == 202, started.text
+    body = _wait_for_job(client, started.json()["job_id"])
+    assert body["status"] == "done"
+    assert body["result"]["status"] == STATUS_PASSED
+    assert body["result"]["zip_url"].startswith("/api/fixes/")
 
 
 def test_the_endpoint_runs_the_agent_and_reports_every_step(

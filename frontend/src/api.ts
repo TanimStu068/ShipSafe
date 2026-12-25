@@ -128,6 +128,8 @@ export type FixResult = {
   fix_id?: string;
   diff?: string;
   patch_url?: string;
+  /** Present when ShipSafe can also hand back the fixed project as a ZIP. */
+  zip_url?: string;
 };
 
 /** One thing the fix agent did. Shown as it happens, never replayed later. */

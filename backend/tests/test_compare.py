@@ -567,7 +567,7 @@ def test_a_zip_scan_cannot_be_rescanned(logged_in: TestClient) -> None:
     report = scan(logged_in, {"app/report.py": RISKY})
     response = logged_in.post(f"/api/scans/{report['id']}/rescan")
     assert response.status_code == 409
-    assert "deleted" in response.json()["detail"]
+    assert "uploaded ZIP" in response.json()["detail"]
 
 
 def test_a_zip_scan_cannot_be_rescanned_with_progress(logged_in: TestClient) -> None:

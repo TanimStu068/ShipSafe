@@ -1,0 +1,191 @@
+"""Tests for applying a ShipSafe patch to a local folder, and undoing it.
+
+Every test works on a disposable folder made by ``tmp_path``. Nothing is
+executed, no real project is touched, and the registry clients are recorded so
+nothing reaches the network.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from app.apply import (
+    ApplyError,
+    STATE_DIR,
+    apply_patch,
+    apply_to_text,
+    digest,
+    parse_patch,
+    read_snapshot,
+    undo,
+    write_snapshot,
+)
+from app.fixes import _unified_diff
+from app.fetch import SourceFile, SourceTree
+
+OLD = 'import subprocess\n\n\ndef export(filename):\n    return subprocess.check_output("tar " + filename, shell=True)\n'
+NEW = (
+    "import subprocess\n\n\ndef export(filename):\n"
+    '    return subprocess.check_output(["tar", filename])\n'
+)
+PATCH = _unified_diff("app/report.py", OLD, NEW)
+
+
+def project(tmp_path: Path, text: str = OLD) -> Path:
+    root = tmp_path / "project"
+    (root / "app").mkdir(parents=True)
+    (root / "app" / "report.py").write_text(text, encoding="utf-8")
+    return root
+
+
+def scan(root: Path, text: str = OLD) -> None:
+    tree = SourceTree(source="folder:x", files=[SourceFile(path="app/report.py", text=text)])
+    write_snapshot(root, tree)
+
+
+# --- the patch itself -------------------------------------------------------
+
+
+def test_a_shipsafe_patch_parses_into_one_file_and_one_hunk() -> None:
+    parsed = parse_patch(PATCH)
+    assert parsed.path == "app/report.py"
+    assert len(parsed.hunks) == 1
+
+
+def test_the_patch_applies_to_the_text_it_was_written_for() -> None:
+    assert apply_to_text(OLD, parse_patch(PATCH)) == NEW
+
+
+def test_a_patch_against_changed_context_is_refused() -> None:
+    changed = OLD.replace("tar ", "zip ")
+    with pytest.raises(ApplyError, match="changed since this patch"):
+        apply_to_text(changed, parse_patch(PATCH))
+
+
+def test_a_patch_naming_two_files_is_refused() -> None:
+    two = PATCH + PATCH.replace("app/report.py", "app/other.py")
+    with pytest.raises(ApplyError):
+        parse_patch(two)
+
+
+def test_a_patch_with_no_hunk_is_refused() -> None:
+    with pytest.raises(ApplyError, match="no change"):
+        parse_patch("--- a/app/report.py\n+++ b/app/report.py\n")
+
+
+def test_an_oversized_patch_is_refused() -> None:
+    with pytest.raises(ApplyError, match="too large"):
+        parse_patch("x" * 1_000_001)
+
+
+# --- the snapshot -----------------------------------------------------------
+
+
+def test_a_digest_is_stable_and_distinguishes_content() -> None:
+    assert digest("a") == digest("a")
+    assert digest("a") != digest("b")
+
+
+def test_the_snapshot_round_trips(tmp_path: Path) -> None:
+    root = project(tmp_path)
+    scan(root)
+    assert read_snapshot(root) == {"app/report.py": digest(OLD)}
+
+
+def test_a_folder_that_was_never_scanned_has_no_snapshot(tmp_path: Path) -> None:
+    assert read_snapshot(project(tmp_path)) is None
+
+
+# --- applying ---------------------------------------------------------------
+
+
+def test_apply_backs_the_file_up_and_changes_it(tmp_path: Path) -> None:
+    root = project(tmp_path)
+    scan(root)
+    result = apply_patch(root, PATCH)
+    assert result.files == ["app/report.py"]
+    assert (root / "app" / "report.py").read_text(encoding="utf-8") == NEW
+    backup = root / STATE_DIR / "backups" / result.backup_id / "app" / "report.py"
+    assert backup.read_text(encoding="utf-8") == OLD
+
+
+def test_apply_refuses_a_file_that_changed_since_the_scan(tmp_path: Path) -> None:
+    root = project(tmp_path)
+    scan(root)
+    (root / "app" / "report.py").write_text(OLD.replace("tar ", "zip "), encoding="utf-8")
+    with pytest.raises(ApplyError, match="has changed since the scan"):
+        apply_patch(root, PATCH)
+    assert "zip " in (root / "app" / "report.py").read_text(encoding="utf-8")
+
+
+def test_apply_refuses_a_folder_with_no_scan_on_record(tmp_path: Path) -> None:
+    root = project(tmp_path)
+    with pytest.raises(ApplyError, match="no scan on record"):
+        apply_patch(root, PATCH)
+    assert (root / "app" / "report.py").read_text(encoding="utf-8") == OLD
+
+
+def test_apply_refuses_a_path_outside_the_folder(tmp_path: Path) -> None:
+    root = project(tmp_path)
+    scan(root)
+    escape = _unified_diff("../outside.py", "a\n", "b\n")
+    with pytest.raises(ApplyError, match="outside the folder"):
+        apply_patch(root, escape)
+
+
+def test_apply_refuses_a_symbolic_link(tmp_path: Path) -> None:
+    root = project(tmp_path)
+    target = root / "app" / "linked.py"
+    target.symlink_to(root / "app" / "report.py")
+    scan(root)
+    link_patch = _unified_diff("app/linked.py", OLD, NEW)
+    with pytest.raises(ApplyError, match="symbolic link"):
+        apply_patch(root, link_patch)
+
+
+def test_apply_refuses_a_file_that_is_not_in_the_folder(tmp_path: Path) -> None:
+    root = project(tmp_path)
+    scan(root)
+    with pytest.raises(ApplyError, match="not in this folder"):
+        apply_patch(root, _unified_diff("app/other.py", OLD, NEW))
+
+
+def test_apply_leaves_no_temporary_file_behind(tmp_path: Path) -> None:
+    root = project(tmp_path)
+    scan(root)
+    apply_patch(root, PATCH)
+    assert not (root / "app" / "report.py.shipsafe-tmp").exists()
+
+
+# --- undo -------------------------------------------------------------------
+
+
+def test_undo_restores_the_file_and_its_backup_is_removed(tmp_path: Path) -> None:
+    root = project(tmp_path)
+    scan(root)
+    result = apply_patch(root, PATCH)
+    undone = undo(root)
+    assert undone.files == ["app/report.py"]
+    assert (root / "app" / "report.py").read_text(encoding="utf-8") == OLD
+    assert not (root / STATE_DIR / "backups" / result.backup_id).exists()
+
+
+def test_undo_restores_the_most_recent_change(tmp_path: Path) -> None:
+    root = project(tmp_path)
+    scan(root)
+    apply_patch(root, PATCH)
+    second = _unified_diff("app/report.py", NEW, NEW.replace("tar", "zip"))
+    (root / STATE_DIR / "last-scan.json").write_text(
+        json.dumps({"files": {"app/report.py": digest(NEW)}}), encoding="utf-8"
+    )
+    apply_patch(root, second)
+    undo(root)
+    assert (root / "app" / "report.py").read_text(encoding="utf-8") == NEW
+
+
+def test_undo_with_nothing_to_undo_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(ApplyError, match="nothing to undo"):
+        undo(project(tmp_path))

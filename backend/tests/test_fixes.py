@@ -16,7 +16,9 @@ The rules under test, from the task and from blueprint section 8:
 
 from __future__ import annotations
 
+import io
 import json
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +41,7 @@ from app.fixes import (
 from app.manifests import NPM, PYPI
 from app.models import ScannerName
 from app.registries import NpmRegistry, OsvClient, PyPiRegistry, TimedCache
+from conftest import TEST_PASSWORD
 from registries_support import RecordingTransport
 
 FAKE_AWS_KEY = "AKIA" + "ZXCVBNMASDFGHJKL"
@@ -538,9 +541,6 @@ def test_the_stored_patch_expires() -> None:
 
 
 def zip_bytes(entries: dict[str, str]) -> bytes:
-    import io
-    import zipfile
-
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
         for name, content in entries.items():
@@ -572,10 +572,38 @@ def test_an_unknown_patch_is_404(logged_in: TestClient) -> None:
     assert logged_in.get("/api/fixes/does-not-exist/patch").status_code == 404
 
 
-def test_a_zip_scan_cannot_generate_a_fix(logged_in: TestClient) -> None:
-    report = scan_zip(logged_in, {"app/report.py": RISKY})
+def test_a_zip_scan_generates_a_fix_from_its_temporary_copy(
+    client_factory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An uploaded ZIP is now fixable while the temporary copy is still held."""
+    monkeypatch.setenv("AI_BASE_URL", "https://models.example/v1")
+    monkeypatch.setenv("AI_API_KEY", "sk-test-" + "d" * 24)
+    monkeypatch.setenv("AI_MODEL", "example-model")
+    client = client_factory()
+    client.post("/api/login", json={"password": TEST_PASSWORD})
+    client.app.state.ai_transport = ModelTransport([FIXED_LINE])
+
+    report = scan_zip(client, {"app/report.py": RISKY})
     finding_id = report["findings"][0]["id"]
-    response = logged_in.post(f"/api/findings/{finding_id}/fix")
+    response = client.post(f"/api/findings/{finding_id}/fix")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == STATUS_PASSED
+    assert body["zip_url"] == f"/api/fixes/{body['fix_id']}/zip"
+
+    fixed = client.get(body["zip_url"])
+    assert fixed.status_code == 200
+    assert fixed.headers["content-type"] == "application/zip"
+    with zipfile.ZipFile(io.BytesIO(fixed.content)) as archive:
+        assert FIXED_LINE in archive.read("app/report.py").decode("utf-8")
+
+
+def test_a_zip_fix_is_refused_once_the_temporary_copy_has_expired(
+    logged_in: TestClient,
+) -> None:
+    report = scan_zip(logged_in, {"app/report.py": RISKY})
+    logged_in.app.state.temp_trees.delete(report["id"])
+    response = logged_in.post(f"/api/findings/{report['findings'][0]['id']}/fix")
     assert response.status_code == 409
     assert "uploaded ZIP" in response.json()["detail"]
 

@@ -2860,3 +2860,121 @@ commit and push.
   change `buildPrompt`.
 - The Poridhi Load Balancer step remains undone: this machine has no `wt0`
   interface.
+
+## Task 21 - Apply fix: backup, undo, fixed ZIP, short-lived temporary code
+
+**Ask**
+
+After the diff is shown, add "Apply fix". For a local project, back the files
+up, apply only if they have not changed since the scan, rescan, and support
+`shipsafe undo`. For ZIP or GitHub scans, offer a download of the patch and the
+fixed ZIP, and never push to the reader's repository. Keep temporary code only
+for a short expiry, then delete it, and update the blueprint's retention
+statement. Then tests, a real trial, README, blueprint, field report, commit
+and push.
+
+**What was built**
+
+- `backend/app/apply.py` — the local apply path. A scan writes
+  `.shipsafe/last-scan.json` with a digest of every file it read;
+  `shipsafe fix <patch>` refuses a file whose digest no longer matches, refuses
+  a path that leaves the folder, a symbolic link, a file that is not there, and
+  a patch whose context does not match exactly (hunk by hunk, no fuzzy match).
+  It copies the original into `.shipsafe/backups/<id>/` before writing, writes
+  the new text to a sibling and moves it into place, then the command rescans.
+  `shipsafe undo` restores the most recent backup, removes it and rescans.
+  Backups are capped at 20. `.shipsafe` holds a `.gitignore` of `*` and is
+  never scanned, so a backup cannot double a finding or enter the reader's
+  history. The server never calls any of this.
+- `backend/app/artifacts.py` — the temporary code. An uploaded or demo tree is
+  now held **in memory only, for ten minutes, capped at ten trees**, and is
+  deleted as soon as the expiry passes or the cap pushes it out. Fixed ZIPs are
+  held the same way, capped at five, and are only downloadable through the
+  store, so a change that did not pass its rescan cannot be fetched. Nothing is
+  written to disk.
+- `backend/app/main.py` — `GET /api/fixes/{fix_id}/zip` serves the fixed ZIP
+  built from the tree the fix was proven on. `Generate fix` and `Fix with AI`
+  now use the temporary copy when it is still held, so a ZIP or demo scan can be
+  fixed for those ten minutes and is refused afterwards, before any model is
+  asked for or any repository fetched.
+- `backend/app/cli.py` — `shipsafe fix` and `shipsafe undo` commands, and the
+  snapshot written by `scan_folder`.
+- `frontend/src/components/FixAgent.tsx` — after a diff, **Download patch**,
+  **Download fixed ZIP** (when the server holds one) and **Apply fix**: the
+  `shipsafe fix` command, with the statement that ShipSafe never changes the
+  project or pushes to the repository. Nothing is shown when no patch passed.
+
+**Honest notes on what changed for existing behaviour**
+
+- A ZIP or demo scan **can now use Generate fix and Fix with AI** for the ten
+  minutes the temporary copy is held. Before this task both were refused
+  outright. This was a deliberate change, made because the ask was to offer a
+  fixed ZIP for a ZIP scan and that is impossible without the source.
+- A ZIP scan still **cannot be rescanned**: there is nothing to fetch again.
+  The refusal message no longer says the code was "deleted", because a
+  short-lived copy is now held; `tests/test_compare.py` was updated to match.
+- The blueprint's retention statement was rewritten to state the ten-minute
+  in-memory expiry and the caps explicitly, instead of "deleted after the scan".
+
+**Tests**
+
+- `backend/tests/test_apply.py` (19), `backend/tests/test_artifacts.py` (13),
+  `backend/tests/test_cli_fix.py` (8): patch parsing and single-file refusal,
+  changed-context refusal, oversized patch, snapshot round trip, apply with
+  backup, refusal of a changed file / no snapshot / path escape / symlink /
+  missing file, no temporary file left behind, undo of the latest change, undo
+  with nothing to undo, and the state folder being excluded from the next scan.
+  The artifact tests cover the ZIP contents, that building a fixed ZIP never
+  mutates the original tree, the size bound, the ten-minute expiry, the caps
+  and deletion.
+- `backend/tests/test_fixes.py` and `backend/tests/test_agent.py` gained
+  end-to-end cases: a ZIP scan produces a passing fix with a `zip_url`, the ZIP
+  download is `application/zip` and holds the fixed file, and once the
+  temporary copy is deleted the same request is refused with 409.
+- `frontend/tests/screens.spec.ts`: the passing journey now checks the
+  **Download fixed ZIP** link and the **Apply fix** step and its command, and
+  the failing journey checks that neither download nor the apply step appears.
+
+**Runs**
+
+- `cd backend && ../.venv/bin/python -m pytest -q`: **872 passed, 1 warning**,
+  exit 0. That is 42 more than the 830 of Task 20.
+- `cd frontend && npm run build`: `tsc --noEmit` and `vite build` clean; the
+  bundle is `dist/assets/index-l1ZIHPZX.js`.
+- `cd frontend && SHIPSAFE_BASE_URL=http://127.0.0.1:8105 APP_PASSWORD=… npx
+  playwright test --workers=1`: **120 passed (1.8m)** across `phone-360` and
+  `desktop`.
+
+**Real trials**
+
+- **Local apply, on a disposable folder.** `shipsafe scan .` reported one high
+  finding and wrote `.shipsafe/last-scan.json`. `shipsafe fix change.patch`
+  printed `backup 1798176488-144627ea`, changed `app/report.py`, and its
+  rescan reported "No known issues found", exit 0. The backup held the original
+  text. `shipsafe undo` restored the file and its rescan reported
+  `python-subprocess-shell-true app/report.py:5`, exit 1. Editing the file and
+  running `shipsafe fix` again was refused with "app/report.py has changed since
+  the scan", exit 3, and nothing was written. The folder was deleted afterwards.
+- **Fixed ZIP, for a ZIP scan.** A disposable script drove the real
+  `create_app`, the real agent and the real scanners against a ZIP upload with
+  a scripted model. The job reached `passed_rescan`, the patch download was
+  `text/x-diff`, and the fixed ZIP was `application/zip` with
+  `attachment; filename="shipsafe-fixed-report.py.zip"`. It held both files,
+  with the fixed line in `app/report.py` and `app/main.py` untouched. An
+  unknown id returned 404. The script and its database were deleted afterwards.
+
+**Not done, or worth knowing**
+
+- **No successful run against Google's real endpoint has been observed.** No
+  valid API key was available, so both trials above used a scripted model.
+- The **ten-minute expiry and the caps were exercised through the stores with a
+  zero and a small expiry**, not by waiting ten minutes of wall clock.
+- `shipsafe fix` applies **one file per patch** and refuses to merge anything;
+  `shipsafe undo` restores only the most recent fix. A reader who wants to
+  undo the second-to-last change cannot.
+- The fixed ZIP is bounded by the upload size limit. Above it the ZIP is not
+  offered and the patch still is.
+- The web application still never writes into a project. "Apply fix" is a
+  command for the reader to run.
+- The Poridhi Load Balancer step remains undone: this machine has no `wt0`
+  interface.

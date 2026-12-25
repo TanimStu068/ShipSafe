@@ -179,17 +179,57 @@ export function FixAgent({
               : "Written by the model you configured on a copy, then checked by ShipSafe's scanners."}
           </p>
           <CodeText>{result.diff}</CodeText>
-          {result.patch_url && (
-            <a
-              className="rounded-lg border border-[#22304D] px-5 py-3 font-semibold hover:border-[#4F9CF9]"
-              href={result.patch_url}
-              download
-            >
-              Download patch
-            </a>
-          )}
+          <div className="flex flex-wrap items-center gap-3">
+            {result.patch_url && (
+              <a
+                className="rounded-lg border border-[#22304D] px-5 py-3 font-semibold hover:border-[#4F9CF9]"
+                href={result.patch_url}
+                download
+              >
+                Download patch
+              </a>
+            )}
+            {result.zip_url && (
+              <a
+                className="rounded-lg border border-[#22304D] px-5 py-3 font-semibold hover:border-[#4F9CF9]"
+                href={result.zip_url}
+                download
+              >
+                Download fixed ZIP
+              </a>
+            )}
+          </div>
+          <ApplyFix file={result.file} />
         </div>
       )}
+    </div>
+  );
+}
+
+/**
+ * How to apply the patch that was just shown.
+ *
+ * ShipSafe never writes into the reader's project and never pushes anywhere.
+ * For a local project the patch is downloaded and applied by `shipsafe fix`,
+ * which backs the file up first, refuses a file that changed since the scan,
+ * rescans, and can be undone with `shipsafe undo`. For a ZIP or GitHub scan the
+ * downloads above are the whole answer.
+ */
+function ApplyFix({ file }: { file: string }) {
+  const command = `shipsafe fix shipsafe-${file.split("/").pop() ?? "file"}.patch`;
+  return (
+    <div className="flex flex-col items-start gap-2">
+      <p className="font-semibold">Apply fix</p>
+      <p className="text-[#9FB0CC]">
+        ShipSafe never changes your project or pushes to your repository. Download
+        the patch, then run this in your project folder. The file is backed up
+        first, and <code>shipsafe undo</code> puts it back.
+      </p>
+      <CodeText>{command}</CodeText>
+      <p className="text-[#9FB0CC]">
+        The command refuses to apply the patch if the file has changed since the
+        scan, and it scans the folder again afterwards.
+      </p>
     </div>
   );
 }

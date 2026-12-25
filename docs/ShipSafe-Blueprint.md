@@ -185,14 +185,23 @@ shipsafe/
   docs/  AGENTS.md  README.md
 ```
 
-**Data:** scans (id, source, status, verdict, created_at), findings (id, scan_id, scanner, rule, severity, file, line, masked_snippet, fingerprint). Uploaded code is deleted after the scan.
+**Data:** scans (id, source, status, verdict, created_at), findings (id, scan_id, scanner, rule, severity, file, line, masked_snippet, fingerprint).
 
-**API:** `POST /api/scans`, `GET /api/scans/{id}`, `POST /api/findings/{id}/explain`, `POST /api/findings/{id}/fix`, `POST /api/findings/{id}/agent`, `GET /api/agent/{job_id}`, `GET /api/fixes/{id}/patch`, `GET /api/scans/{id}/compare/{old_id}`, `GET /api/history`.
+**Retention of code:** a clone is read from a temporary directory that is deleted before the scan is stored, and a ZIP is read in memory and never written to disk. So that a fix can be offered for a ZIP or the demo app, ShipSafe keeps that tree **in memory only, for a short expiry of ten minutes, capped at ten trees**, and deletes it as soon as the expiry passes or the cap pushes it out. A fixed ZIP built from it is held the same way, for the same ten minutes, capped at five. Nothing of the code is written to disk, nothing is stored in the database, and a restart loses all of it. Only masked snippets, coverage and report metadata are persisted.
+
+**API:** `POST /api/scans`, `GET /api/scans/{id}`, `POST /api/findings/{id}/explain`, `POST /api/findings/{id}/fix`, `POST /api/findings/{id}/agent`, `GET /api/agent/{job_id}`, `GET /api/fixes/{id}/patch`, `GET /api/fixes/{id}/zip`, `GET /api/scans/{id}/compare/{old_id}`, `GET /api/history`.
 
 ## 8. ShipSafe's own safety
 - **Never run scanned code** and never install its packages.
 - A generated fix is applied to a temporary copy only. ShipSafe never edits the
   scanned project, and it never runs the changed copy to check it.
+- **ShipSafe never pushes to anyone's repository.** The web application offers
+  a patch and a fixed ZIP as downloads; the reader applies them.
+- **Applying a patch locally is a command the reader types.** `shipsafe fix`
+  backs the file up, refuses a file that changed since the scan, refuses a path
+  outside the folder, a symbolic link and a patch whose context does not match,
+  applies the patch, and rescans. `shipsafe undo` restores the files of the most
+  recent fix. The server never calls either command.
 - The fix agent has three tools and no others: read a file in the project,
   propose an edit, run the ShipSafe scan. It has no shell, no network tool, and
   it never runs or installs anything from the scanned project. It works on a

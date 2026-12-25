@@ -135,6 +135,9 @@ class FixResult:
     fix_id: str = ""
     file: str = ""
     notes: list[str] = field(default_factory=list)
+    # Set by the server when it holds the tree the fix was proven on and can
+    # therefore build a fixed ZIP for download.
+    zip_url: str = ""
 
     @property
     def passed(self) -> bool:
@@ -152,6 +155,8 @@ class FixResult:
             data["fix_id"] = self.fix_id
             data["diff"] = self.diff
             data["patch_url"] = f"/api/fixes/{self.fix_id}/patch"
+            if self.zip_url:
+                data["zip_url"] = self.zip_url
         else:
             data["reason"] = self.reason
         return data

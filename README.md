@@ -198,7 +198,7 @@ A fingerprint uses scanner, rule, file, and a stable token without the line numb
 
 A disappeared finding is reported as **fixed** only when the newer scan checked the place where it existed. If the scanner failed, the file was skipped or not checked, a manifest was not read, or a dependency was not looked up, it is reported as **not confirmed fixed** with a reason.
 
-Uploaded ZIP scans can be compared, but cannot be rescanned because their source is deleted after scanning. Stored public GitHub scans can be rescanned from their validated stored source.
+Uploaded ZIP scans can be compared, but cannot be rescanned: there is nothing to fetch again, and the temporary copy ShipSafe keeps is held only long enough to offer a fix. Stored public GitHub scans can be rescanned from their validated stored source.
 
 ## How the optional explainer works
 
@@ -288,7 +288,7 @@ What it does:
 
 **Fix with Puku** stays on the Finding screen as the fallback, so a reader who wants a prompt rather than a patch still has one.
 
-Only a public-GitHub scan can use Generate fix: an uploaded ZIP is deleted when its scan ends, so there is nothing to re-read.
+An uploaded ZIP can use Generate fix while ShipSafe still holds its temporary copy of the code — ten minutes, in memory, never on disk. After that it is refused, and only a public-GitHub scan can be fixed.
 
 ## How Fix with AI works
 
@@ -320,7 +320,9 @@ What it does:
 - **A verified fix is reused.** A fix that already passed its rescan is shown again without another model call.
 - **Every step is shown live.** The job runs in the background and the page polls it, so the steps, the final diff and the failure reason appear as they happen. A failure says so and offers the existing copy-prompt fallback.
 
-**Generate fix** and **Fix with Puku** are unchanged. Only a public-GitHub scan can use Fix with AI, for the same reason as Generate fix.
+After the diff, the screen offers **Download patch**, **Download fixed ZIP**, and **Apply fix** — the `shipsafe fix` command above. ShipSafe never writes into your project and never pushes to your repository; the downloads are yours to apply.
+
+**Generate fix** and **Fix with Puku** are unchanged. A ZIP or demo scan can use either one only while ShipSafe still holds its short-lived temporary copy of the code; a public-GitHub scan can always use them.
 
 ## Safety model
 
@@ -380,11 +382,13 @@ ShipSafe/
 │   │   ├── consent.py               Free-tier notice and its acknowledgement
 │   │   ├── agent.py                 Fix with AI: bounded agent on a copy
 │   │   ├── fixes.py                  Generate fix: rules, model, temp copy, rescan
+│   │   ├── artifacts.py             Short-lived temporary trees and fixed-ZIP downloads
+│   │   ├── apply.py                 `shipsafe fix` and `shipsafe undo`: backup, apply, rescan
 │   │   ├── explanations.py          Built-in English and Bangla text
 │   │   ├── stories.py                Fixed plain story per rule, English and Bangla
 │   │   ├── db.py                    SQLite storage and migration
 │   │   ├── progress.py              Bounded progress-job store
-│   │   ├── cli.py                   `shipsafe scan` command
+│   │   ├── cli.py                   `shipsafe scan`, `shipsafe fix`, `shipsafe undo`
 │   │   ├── add.py                   `shipsafe add npm|pip` install guard
 │   │   ├── guard.py                 `shipsafe guard` pre-push hook
 │   │   ├── gittree.py               Reads one commit's tree from git objects
@@ -611,7 +615,29 @@ Every value that came from a scan — a path, a rule name, a note, a masked snip
 
 A critical or high finding outranks an incomplete scan. This prevents a failed scanner from hiding a finding that blocks shipping. Medium and low findings alone still exit 0; inspect the report counts.
 
-The CLI stores nothing, so its scans do not appear in web History and cannot be compared through the web comparison endpoint.
+The CLI stores nothing about a scan except the snapshot below, so its scans do not appear in web History and cannot be compared through the web comparison endpoint.
+
+### `shipsafe fix` and `shipsafe undo`
+
+After a diff is shown on the Finding screen, the screen shows **Apply fix**: the command that applies the downloaded patch to the folder you are standing in. This is the only place ShipSafe writes into a project, and only because you typed the command yourself. Nothing is ever pushed to your repository.
+
+```bash
+shipsafe scan .                 # records what the scan read
+shipsafe fix shipsafe-report.py.patch
+shipsafe undo                   # put the file back
+```
+
+What `shipsafe fix` does, in order:
+
+- **It refuses a file that changed since the scan.** Every file the scan read has a digest in `.shipsafe/last-scan.json`. If the file on disk no longer matches, nothing is written and the command says so.
+- **It refuses a patch that does not fit.** The unified diff is applied hunk by hunk against the exact lines it names. There is no fuzzy match.
+- **It refuses a path outside the folder**, an absolute path, a symbolic link, and a file that is not in the folder.
+- **It backs the file up first.** The original text is copied into `.shipsafe/backups/<id>/` and flushed before the project file is replaced, and the new text is written to a sibling and moved into place, so a failure never leaves a half-written file.
+- **It rescans afterwards**, so the command reports what the change did instead of asserting it worked.
+
+`shipsafe undo` restores the files of the most recent `shipsafe fix`, removes that backup, and rescans. Backups are capped at 20, and `.shipsafe` holds a `.gitignore` of `*` so ShipSafe's own state never enters your history. `.shipsafe` is never scanned: a backup is a copy of code ShipSafe already read.
+
+ShipSafe's web application never applies a patch to your project and never pushes anywhere. For a ZIP or GitHub scan the answer is a download: the patch, and the fixed project as a ZIP.
 
 ## Deep history scan
 
@@ -876,6 +902,7 @@ All routes except health and login require the session cookie.
 | `POST` | `/api/findings/{finding_id}/agent` | Start the bounded fix agent for one stored finding; returns 202 and a job id |
 | `GET` | `/api/agent/{job_id}` | Read the agent's live steps, final diff, or failure reason |
 | `GET` | `/api/fixes/{fix_id}/patch` | Download a patch that passed its rescan |
+| `GET` | `/api/fixes/{fix_id}/zip` | Download the fixed project as a ZIP, while the temporary copy is still held |
 | `GET` | `/api/languages` | Report languages, provider, model name, and whether the notice is still required |
 | `POST` | `/api/ai/notice/acknowledge` | Record that this session read the free-tier notice |
 
@@ -957,7 +984,7 @@ APP_PASSWORD='replace-with-a-long-password' \
 npm test
 ```
 
-The Playwright configuration runs the journeys at 360 px and 1280 px. It covers login, URL and ZIP intake, progress, reports, finding details, prompt copy, history, comparison, rescan, error and retry states, reload, logout, unreachable backend behavior, refused uploads, and failed explanations.
+The Playwright configuration runs the journeys at 360 px and 1280 px. It covers login, URL and ZIP intake, progress, reports, finding details, prompt copy, history, comparison, rescan, error and retry states, reload, logout, unreachable backend behavior, refused uploads, failed explanations, and the patch, fixed-ZIP and Apply-fix steps shown after a diff.
 
 ### Latest recorded project verification
 
@@ -978,6 +1005,8 @@ The deep history scan adds `backend/tests/test_history.py`. See the Task 14 entr
 The Gemini task adds `backend/tests/test_gemini.py`, `backend/tests/test_gemini_api.py` and one browser journey for the free-tier notice. See the Task 19 entry in the same report for the recorded runs and the real trial.
 
 The Fix with AI task adds `backend/tests/test_agent.py` and three browser journeys. See the Task 20 entry in the same report for the recorded runs and the real-SDK trial.
+
+The Apply fix task adds `backend/tests/test_apply.py`, `backend/tests/test_artifacts.py`, `backend/tests/test_cli_fix.py`, and extends the Fix with AI browser journeys with the fixed-ZIP download and the Apply-fix step. See the Task 21 entry in the same report for the recorded runs and the real trials.
 
 ## Poridhi lab deployment
 
@@ -1011,9 +1040,9 @@ The fresh-clone run exposed one documentation/demo mismatch: the generator print
 - Sessions and rate-limiter state are in memory. A restart logs users out, and the application is intended to run as one process.
 - The login limiter uses the socket peer address. Clients behind one shared Load Balancer address can share a bucket.
 - The scan concurrency cap is two and is not yet environment-configurable.
-- A demo scan cannot be rescanned, and **Generate fix** is refused for its findings: the generated app is deleted before the scan is stored.
+- A demo scan cannot be rescanned, and **Generate fix** is refused for its findings once the temporary copy of the generated app has expired.
 - The 60-second scan deadline bounds the network scanners. Semgrep retains a 45-second limit and cloning retains a 60-second limit, so a worst-case complete scan can exceed two minutes.
-- Uploaded ZIP scans cannot be rescanned because their source is deleted after the scan.
+- Uploaded ZIP scans cannot be rescanned: there is nothing to fetch again. They can be fixed only while ShipSafe holds the temporary copy, which lasts ten minutes.
 - Risky-code analysis is limited to ShipSafe's 15 rules and supported Python, JavaScript, and TypeScript extensions. It is not cross-file dataflow analysis.
 - The npm “very new” check can be unavailable when a package's full metadata exceeds the response cap.
 - The similar-name check uses a bounded list of popular packages, not the entire registry.
@@ -1025,6 +1054,8 @@ The fresh-clone run exposed one documentation/demo mismatch: the generator print
 - Generate fix checks syntax for Python and plain JavaScript only. TypeScript and JSX findings are refused with a reason rather than offered a patch ShipSafe could not parse.
 - A patch is offered for a finding in one file. It does not follow a fix that must change another file as well.
 - An offered patch expires after 30 minutes and is held in memory only, so a restart loses it.
+- A fixed ZIP expires with the temporary copy of the code, after ten minutes, and is held in memory only.
+- `shipsafe fix` applies one file per patch, and refuses a file that changed since the scan rather than merging. `shipsafe undo` restores only the most recent fix.
 - The example GitHub Action has not run on GitHub-hosted runners.
 - The last recorded self-scan could not query npm because the registry was unreachable. It still reported real advisories for pinned `pytest==8.3.4` and browser-test dependency `fflate==0.8.2`; neither was remediated.
 - The CLI writes JSON and one self-contained HTML report. It has no SARIF output or configuration file.

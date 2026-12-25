@@ -476,6 +476,7 @@ test.describe("ShipSafe screens", () => {
                   fix_id: "abc123",
                   diff,
                   patch_url: "/api/fixes/abc123/patch",
+                  zip_url: "/api/fixes/abc123/zip",
                 }
               : null,
           detail: "",
@@ -494,6 +495,17 @@ test.describe("ShipSafe screens", () => {
     ).toBeVisible();
     await expect(page.locator("pre code", { hasText: 'check_output(["tar"' }).first()).toBeVisible();
     await expect(page.getByRole("link", { name: "Download patch" }).first()).toBeVisible();
+    await expect(page.getByRole("link", { name: "Download fixed ZIP" }).first()).toBeVisible();
+
+    // Apply fix: ShipSafe never writes into the project or pushes anywhere, so
+    // the patch is applied by the reader's own command.
+    await expect(page.getByText("Apply fix").first()).toBeVisible();
+    await expect(
+      page.getByText("shipsafe fix shipsafe-report.py.patch").first(),
+    ).toBeVisible();
+    await expect(
+      page.getByText(/never changes your project or pushes to your repository/).first(),
+    ).toBeVisible();
     expect(await hasHorizontalOverflow(page)).toBe(false);
   });
 
@@ -550,8 +562,10 @@ test.describe("ShipSafe screens", () => {
     await expect(
       page.getByRole("button", { name: "Open the finding to copy the prompt instead" }).first(),
     ).toBeVisible();
-    // No download is offered when nothing passed.
+    // No download and no apply step are offered when nothing passed.
     await expect(page.getByRole("link", { name: "Download patch" })).toHaveCount(0);
+    await expect(page.getByRole("link", { name: "Download fixed ZIP" })).toHaveCount(0);
+    await expect(page.getByText("Apply fix")).toHaveCount(0);
   });
 
   test("Every finding on the report has its own Fix with AI button", async ({ page }) => {
