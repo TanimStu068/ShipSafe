@@ -27,6 +27,13 @@ from .auth import (
     require_login,
     set_session_cookie,
 )
+from .agent import (
+    AgentJobStore,
+    AgentUnavailable,
+    VerifiedFixStore,
+    build_agent_model,
+    run_agent,
+)
 from .ai import Explanation, builtin_explanation, explain_finding
 from .consent import NOTICE as AI_NOTICE, NOTICE_TITLE as AI_NOTICE_TITLE, AiConsentStore
 from .config import (
@@ -156,9 +163,17 @@ def create_app() -> FastAPI:
     # Set by tests to stand in for the official Gemini SDK client. None means
     # the real client is built from GEMINI_API_KEY and GEMINI_MODEL.
     app.state.gemini_model = None
+    # Set by tests to stand in for the agent's model. None means the model
+    # configured above is used.
+    app.state.agent_model = None
     # The free-tier notice is shown before the first Gemini request, and
     # nothing is sent until the reader acknowledges it.
     app.state.ai_consent = AiConsentStore()
+    # ``Fix with AI`` runs as a job so the screen can show each step as it
+    # happens. A fix that already passed its rescan is kept here, so pressing
+    # the button again reuses it instead of spending another model call.
+    app.state.agent_jobs = AgentJobStore()
+    app.state.verified_fixes = VerifiedFixStore()
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next) -> Response:
@@ -581,7 +596,141 @@ def create_app() -> FastAPI:
             )
         finally:
             fix_slots.release()
+        if result.passed:
+            app.state.verified_fixes.add(finding_id, result)
         return result.as_dict()
+
+    @app.post(f"{API_PREFIX}/findings/{{finding_id}}/agent", status_code=status.HTTP_202_ACCEPTED)
+    def start_fix_agent(finding_id: str, request: Request) -> dict[str, object]:
+        """Start ``Fix with AI`` for one finding and return a job to poll.
+
+        The agent works on ShipSafe's own copy of the scanned tree with three
+        tools only: read a file, propose an edit, and run the ShipSafe scan.
+        A verified fix that already exists for this finding is reused, so no
+        model request is made for it.
+        """
+        session = require_login(request, load_settings(), sessions)
+        record = store.get_finding(finding_id)
+        if record is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Finding not found."
+            )
+        _take_explain_slot(fix_limiter, request)
+
+        verified = app.state.verified_fixes.get(finding_id)
+        if verified is not None:
+            job = app.state.agent_jobs.create()
+            app.state.agent_jobs.add_step(
+                job.job_id,
+                "verified_fix",
+                "ok",
+                "Reused the verified fix ShipSafe already proved for this finding.",
+            )
+            app.state.agent_jobs.finish(job.job_id, verified)
+            return job.as_dict()
+
+        needs_model = str(record.get("scanner", "")) not in DEPENDENCY_SCANNERS
+        if needs_model and _ai_notice_pending(app, session):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=AI_NOTICE,
+            )
+
+        # Refuse a source ShipSafe cannot re-read before any model is asked
+        # for or any repository is fetched.
+        _rescan_source(store, str(record["scan_id"]))
+
+        gemini = load_gemini_settings()
+        model = app.state.gemini_model
+        if model is None and not gemini.configured:
+            gemini = None
+        transport = app.state.ai_transport
+        if model is None and gemini is not None and transport is not None:
+            gemini = None
+        settings = load_ai_settings()
+        agent_model = app.state.agent_model
+        if needs_model and agent_model is None:
+            try:
+                agent_model = build_agent_model(settings, gemini, model, transport)
+            except AgentUnavailable as error:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT, detail=str(error)
+                ) from error
+        elif not needs_model:
+            agent_model = None
+
+        _take_fix_slot(fix_slots)
+        try:
+            tree = _tree_for_rescan(store, str(record["scan_id"]))
+        except BaseException:
+            fix_slots.release()
+            raise
+
+        job = app.state.agent_jobs.create()
+        registries = _registries(app)
+
+        def work() -> None:
+            try:
+                if agent_model is None:
+                    # A dependency finding is decided by a rule, never a model.
+                    app.state.agent_jobs.add_step(
+                        job.job_id,
+                        "run_scan",
+                        "running",
+                        "ShipSafe's own rule is rewriting the manifest line.",
+                    )
+                    result = generate_fix(
+                        record,
+                        tree,
+                        settings=settings,
+                        store=app.state.fix_store,
+                        transport=transport,
+                        npm=registries.get("npm"),
+                        pypi=registries.get("pypi"),
+                        osv=registries.get("osv"),
+                    )
+                else:
+                    result = run_agent(
+                        record,
+                        tree,
+                        agent_model,
+                        app.state.fix_store,
+                        on_step=lambda tool, state, detail: app.state.agent_jobs.add_step(
+                            job.job_id, tool, state, detail
+                        ),
+                        npm=registries.get("npm"),
+                        pypi=registries.get("pypi"),
+                        osv=registries.get("osv"),
+                    )
+            except Exception:
+                # The exception text can quote scanned content, so the client
+                # only ever sees ShipSafe's own wording.
+                logger.error("fix agent %s failed", job.job_id)
+                app.state.agent_jobs.fail(
+                    job.job_id, "The fix agent could not finish."
+                )
+                return
+            finally:
+                fix_slots.release()
+            if result.passed:
+                app.state.verified_fixes.add(finding_id, result)
+            app.state.agent_jobs.finish(job.job_id, result)
+
+        threading.Thread(
+            target=work, name=f"shipsafe-agent-{job.job_id[:8]}", daemon=True
+        ).start()
+        return job.as_dict()
+
+    @app.get(f"{API_PREFIX}/agent/{{job_id}}")
+    def agent_progress(job_id: str, request: Request) -> dict[str, object]:
+        """The steps ``Fix with AI`` has taken so far, and its result once done."""
+        require_login(request, load_settings(), sessions)
+        job = app.state.agent_jobs.get(job_id)
+        if job is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Agent job not found."
+            )
+        return job.as_dict()
 
     @app.get(f"{API_PREFIX}/fixes/{{fix_id}}/patch")
     def download_fix_patch(fix_id: str, request: Request) -> Response:
@@ -691,10 +840,10 @@ def _finding_from_record(record: dict[str, object]) -> Finding:
     )
 
 
-def _tree_for_rescan(store: ScanStore, scan_id: str) -> SourceTree:
-    """Fetch the same public repository a stored scan came from.
+def _rescan_source(store: ScanStore, scan_id: str) -> str:
+    """The stored source a rescan may use, or a refusal.
 
-    The URL comes from the stored source, never from the request, so a rescan
+    The source comes from the stored scan, never from the request, so a rescan
     cannot be pointed at a different repository. An uploaded ZIP cannot be
     rescanned: its files were deleted when the scan ended.
     """
@@ -720,6 +869,12 @@ def _tree_for_rescan(store: ScanStore, scan_id: str) -> SourceTree:
                 "when the scan ends. Upload the ZIP again to compare."
             ),
         )
+    return source
+
+
+def _tree_for_rescan(store: ScanStore, scan_id: str) -> SourceTree:
+    """Fetch the same public repository a stored scan came from."""
+    source = _rescan_source(store, scan_id)
     try:
         return load_from_github(f"https://github.com/{source[len('github:'):]}")
     except IntakeError as error:

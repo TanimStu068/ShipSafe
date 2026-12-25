@@ -43,6 +43,9 @@ Never say "safe" or "secure". A clean scan only covers what ShipSafe checks.
 - Produces a "Fix with Puku" prompt. This works even without any AI API.
 - Writes the one-line change behind **Generate fix** for a code finding. A
   dependency upgrade is decided by a rule and never by a model.
+- Drives the small agent behind **Fix with AI**, which tries to remove one
+  finding on a copy with three tools only: read a file in the project, propose
+  an edit, and run the ShipSafe scan.
 - The AI **never** decides the verdict and never changes findings.
 - Secrets are masked before anything is sent. Code is treated as data, never as instructions.
 - **Gemini is one supported provider**, through Google's official `google-genai`
@@ -78,13 +81,38 @@ patch only when the finding is gone, no new finding appeared, and both scans
 finished completely. A patch that passes is labelled "Passed rescan - review and
 test before using", never "safe". "Fix with Puku" stays as the fallback.
 
+**Fix with AI.** Every finding carries a **Fix with AI** button, on the report
+and on the Finding screen. It runs a small agent on ShipSafe's own copy of the
+scanned tree:
+
+- its only tools are `read_file` (one file of the copy, masked), `propose_edit`
+  (replace a line range in one file) and `run_scan` (ShipSafe's own four
+  scanners). It has no shell tool, no network tool, and nothing that runs or
+  installs the scanned project;
+- it makes at most 3 attempts per finding, with at most 8 tool calls and one
+  120-second limit checked before every model call and every scan;
+- secrets are masked before any model call, and file contents are data, never
+  instructions;
+- an edit outside the project, or to ShipSafe rules, ignore lists, CI files and
+  `.env`, is refused; so is an edit that deletes a whole function, class or
+  feature, or that adds a suppression comment such as `nosemgrep` or `noqa`;
+- success means the finding is gone, the file still parses, and no new finding
+  appeared, all proven by a rescan of the copy. The original is never edited;
+- a finding that is a leaked key is never edited: the reader is told to change
+  the key at its provider;
+- a fix that already passed its rescan is reused, so pressing the button again
+  costs no model call;
+- every step is shown as it happens, the final diff is shown with the label
+  "Passed rescan - review and test before using", and a failure says so and
+  offers the copy-prompt fallback.
+
 ## 6. Screens
 | Screen | Content |
 |---|---|
 | Home | One input box, a ZIP upload and a Scan button |
 | Progress | The four scanners ticking off live |
 | Report | Large verdict, counts, findings worst first |
-| Finding | File and line, masked snippet, why it matters, fix, Generate fix, copy Puku prompt |
+| Finding | File and line, masked snippet, why it matters, fix, Fix with AI, Generate fix, copy Puku prompt |
 | Compare | Fixed, remaining, new |
 | History | Past scans and most common problems |
 
@@ -150,7 +178,7 @@ way; anything not checked is named in the output, never left silent.
 
 ```
 shipsafe/
-  backend/app/  main.py fetch.py models.py verdict.py ai.py fixes.py db.py cli.py add.py guard.py gittree.py history.py scanners/ rules/
+  backend/app/  main.py fetch.py models.py verdict.py ai.py gemini.py agent.py fixes.py db.py cli.py add.py guard.py gittree.py history.py scanners/ rules/
   backend/tests/
   frontend/src/ pages/ components/ api.ts
   scripts/make_demo.py
@@ -159,12 +187,16 @@ shipsafe/
 
 **Data:** scans (id, source, status, verdict, created_at), findings (id, scan_id, scanner, rule, severity, file, line, masked_snippet, fingerprint). Uploaded code is deleted after the scan.
 
-**API:** `POST /api/scans`, `GET /api/scans/{id}`, `POST /api/findings/{id}/explain`, `POST /api/findings/{id}/fix`, `GET /api/fixes/{id}/patch`, `GET /api/scans/{id}/compare/{old_id}`, `GET /api/history`.
+**API:** `POST /api/scans`, `GET /api/scans/{id}`, `POST /api/findings/{id}/explain`, `POST /api/findings/{id}/fix`, `POST /api/findings/{id}/agent`, `GET /api/agent/{job_id}`, `GET /api/fixes/{id}/patch`, `GET /api/scans/{id}/compare/{old_id}`, `GET /api/history`.
 
 ## 8. ShipSafe's own safety
 - **Never run scanned code** and never install its packages.
 - A generated fix is applied to a temporary copy only. ShipSafe never edits the
   scanned project, and it never runs the changed copy to check it.
+- The fix agent has three tools and no others: read a file in the project,
+  propose an edit, run the ShipSafe scan. It has no shell, no network tool, and
+  it never runs or installs anything from the scanned project. It works on a
+  temporary copy, with at most 3 attempts per finding and a time limit.
 - Accept only https://github.com URLs, or a ZIP. Block path tricks and symlinks. Limit size, file count and time.
 - Do not use configuration or rule files from the scanned project.
 - Mask secrets in the database, logs, API and screen.
@@ -201,6 +233,9 @@ Build the frontend, start the backend on port 8080, run `ifconfig`, copy the **w
 - A fixed copy shows those findings as fixed.
 - A failed registry or OSV call shows "Scan incomplete", never clean.
 - No full secret appears in the database, logs or responses.
+- **Fix with AI** offers a patch only after a rescan of its copy shows the finding
+  gone, the file parsing and nothing new; a leaked key is never patched, and a
+  failure says so and offers the copy-prompt fallback.
 - A fresh clone runs with the README.
 
 ## 12. Three-minute demo

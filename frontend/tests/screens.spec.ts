@@ -423,6 +423,146 @@ test.describe("ShipSafe screens", () => {
     await expect(page.getByRole("heading", { name: "Fix with Puku" })).toBeVisible();
   });
 
+  test("Fix with AI shows each step live and then the final diff", async ({ page }) => {
+    const diff = [
+      "--- a/app/report.py",
+      "+++ b/app/report.py",
+      "@@ -5 +5 @@",
+      '-    return subprocess.check_output("tar " + filename, shell=True)',
+      '+    return subprocess.check_output(["tar", filename])',
+      "",
+    ].join("\n");
+
+    // The first poll answers while the agent is still running, so the steps
+    // have to appear before the result does.
+    let polls = 0;
+    await page.route("**/api/findings/*/agent", (route) =>
+      route.fulfill({
+        status: 202,
+        contentType: "application/json",
+        body: JSON.stringify({
+          job_id: "job-1",
+          status: "running",
+          steps: [
+            { tool: "read_file", status: "ok", detail: "Read app/report.py with secrets masked." },
+            { tool: "propose_edit", status: "ok", detail: "Attempt 1: proposed an edit." },
+          ],
+          result: null,
+          detail: "",
+        }),
+      }),
+    );
+    await page.route("**/api/agent/job-1", (route) => {
+      polls += 1;
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          job_id: "job-1",
+          status: polls > 1 ? "done" : "running",
+          steps: [
+            { tool: "read_file", status: "ok", detail: "Read app/report.py with secrets masked." },
+            { tool: "propose_edit", status: "ok", detail: "Attempt 1: proposed an edit." },
+            { tool: "run_scan", status: "ok", detail: "The finding is gone and nothing new appeared." },
+          ],
+          result:
+            polls > 1
+              ? {
+                  status: "passed_rescan",
+                  source: "ai",
+                  label: "Passed rescan - review and test before using",
+                  file: "app/report.py",
+                  notes: ["Attempt 1: It removes the shell."],
+                  fix_id: "abc123",
+                  diff,
+                  patch_url: "/api/fixes/abc123/patch",
+                }
+              : null,
+          detail: "",
+        }),
+      });
+    });
+
+    await scanAndOpenReport(page, riskyZip());
+    await page.getByRole("button", { name: "Fix with AI" }).first().click();
+
+    const steps = page.getByRole("list", { name: "Fix agent steps" }).first();
+    await expect(steps).toContainText("Read app/report.py with secrets masked.");
+    await expect(steps).toContainText("Attempt 1: proposed an edit.");
+    await expect(
+      page.getByText("Passed rescan - review and test before using").first(),
+    ).toBeVisible();
+    await expect(page.locator("pre code", { hasText: 'check_output(["tar"' }).first()).toBeVisible();
+    await expect(page.getByRole("link", { name: "Download patch" }).first()).toBeVisible();
+    expect(await hasHorizontalOverflow(page)).toBe(false);
+  });
+
+  test("Fix with AI says so when it fails and offers the copy-prompt fallback", async ({
+    page,
+  }) => {
+    await page.route("**/api/findings/*/agent", (route) =>
+      route.fulfill({
+        status: 202,
+        contentType: "application/json",
+        body: JSON.stringify({
+          job_id: "job-2",
+          status: "running",
+          steps: [],
+          result: null,
+          detail: "",
+        }),
+      }),
+    );
+    await page.route("**/api/agent/job-2", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          job_id: "job-2",
+          status: "done",
+          steps: [
+            {
+              tool: "run_scan",
+              status: "rejected",
+              detail: "Attempt 3: The finding is still reported after the change.",
+            },
+          ],
+          result: {
+            status: "rejected",
+            source: "ai",
+            label: "",
+            reason: "The agent used all 3 attempts without a change that passed its rescan.",
+            file: "app/report.py",
+            notes: [],
+          },
+          detail: "",
+        }),
+      }),
+    );
+
+    await scanAndOpenReport(page, riskyZip());
+    await page.getByRole("button", { name: "Fix with AI" }).first().click();
+
+    await expect(page.getByText("No patch was offered.").first()).toBeVisible();
+    await expect(
+      page.getByText("The agent used all 3 attempts without a change that passed its rescan."),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Open the finding to copy the prompt instead" }).first(),
+    ).toBeVisible();
+    // No download is offered when nothing passed.
+    await expect(page.getByRole("link", { name: "Download patch" })).toHaveCount(0);
+  });
+
+  test("Every finding on the report has its own Fix with AI button", async ({ page }) => {
+    await scanAndOpenReport(page, riskyZip());
+    // One button per finding card, next to that finding's "Open finding" link.
+    const cards = await page.getByText("Open finding →").count();
+    expect(cards).toBeGreaterThan(0);
+    await expect(page.getByRole("button", { name: "Fix with AI" })).toHaveCount(cards);
+    expect(await hasHorizontalOverflow(page)).toBe(false);
+  });
+
   test("Copy prompt puts the prompt on the clipboard", async ({ page, context, browserName }) => {
     test.skip(browserName !== "chromium", "Only Chromium grants clipboard access here.");
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);

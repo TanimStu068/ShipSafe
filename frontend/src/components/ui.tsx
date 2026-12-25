@@ -74,11 +74,17 @@ export function verdictIcon(verdict: string): string {
 export function Panel({
   children,
   className = "",
+  id,
 }: {
   children: ReactNode;
   className?: string;
+  id?: string;
 }) {
-  return <section className={`panel p-5 sm:p-6 ${className}`}>{children}</section>;
+  return (
+    <section id={id} className={`panel p-5 sm:p-6 ${className}`}>
+      {children}
+    </section>
+  );
 }
 
 export function Heading({

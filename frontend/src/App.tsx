@@ -271,6 +271,7 @@ export default function App() {
           onCompare={openCompare}
           onNewScan={() => navigate({ name: "home" })}
           onOpenHistory={() => navigate({ name: "history" })}
+          onLoggedOut={() => void refresh()}
         />
       )}
 

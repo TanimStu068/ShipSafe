@@ -11,6 +11,7 @@ import {
   type Language,
 } from "../api";
 import { copyText } from "../clipboard";
+import { FixAgent } from "../components/FixAgent";
 import { snippetCode, snippetDetail } from "../snippet";
 import {
   Button,
@@ -382,6 +383,29 @@ export function FindingScreen({
       </Panel>
 
       <Panel className="flex flex-col gap-3">
+        <Heading level={2}>Fix with AI</Heading>
+        <p className="text-[#9FB0CC]">
+          A small agent works on ShipSafe's copy of the file. Its only tools are
+          reading a file, proposing an edit and running the ShipSafe scan. It
+          has no shell and no network tool, it never runs or installs anything
+          from the project, and it tries at most three edits within a time
+          limit. A diff is shown only when the finding is gone, the file still
+          parses and nothing new appeared.
+        </p>
+        <FixAgent
+          findingId={findingId}
+          disabled={Boolean(notice)}
+          disabledReason="Read and accept the Gemini free-tier notice above before using Fix with AI."
+          onLoggedOut={onLoggedOut}
+          fallback={
+            <a className="text-[#4F9CF9] underline" href="#fix-with-puku">
+              Use the copy-prompt fallback below
+            </a>
+          }
+        />
+      </Panel>
+
+      <Panel className="flex flex-col gap-3">
         <Heading level={2}>Generate fix</Heading>
         <p className="text-[#9FB0CC]">
           ShipSafe rewrites the line on a copy of your code, checks that the copy
@@ -445,7 +469,7 @@ export function FindingScreen({
         )}
       </Panel>
 
-      <Panel className="flex flex-col gap-3">
+      <Panel id="fix-with-puku" className="flex flex-col gap-3">
         <Heading level={2}>Fix with Puku</Heading>
         <p className="text-[#9FB0CC]">
           Copy this prompt into your coding agent. It contains no secret, only the

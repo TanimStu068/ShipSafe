@@ -1,11 +1,13 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
+  getLanguages,
   getHistory,
   isPlantedDemo,
   type Finding,
   type HistoryEntry,
   type ScanReport,
 } from "../api";
+import { FixAgent } from "../components/FixAgent";
 import {
   Button,
   CodeText,
@@ -36,6 +38,7 @@ type ReportProps = {
   onCompare: (scanId: string, oldId: string) => void;
   onNewScan: () => void;
   onOpenHistory: () => void;
+  onLoggedOut: () => void;
 };
 
 /** The Report screen: a large verdict, the counts, then findings worst first. */
@@ -46,8 +49,24 @@ export function ReportScreen({
   onCompare,
   onNewScan,
   onOpenHistory,
+  onLoggedOut,
 }: ReportProps) {
   const { report, error, loading, retry } = useScanReport(scanId);
+  const [noticePending, setNoticePending] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    getLanguages()
+      .then((value) => {
+        if (!cancelled) setNoticePending(value.notice_required);
+      })
+      .catch(() => {
+        // The server still enforces the notice; only the early hint is lost.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   if (loading) return <LoadingBlock label="Loading the report…" />;
   if (error) {
@@ -79,6 +98,8 @@ export function ReportScreen({
           findings={report.findings}
           onOpenFinding={onOpenFinding}
           planted={isPlantedDemo(report.source)}
+          noticePending={noticePending}
+          onLoggedOut={onLoggedOut}
         />
       )}
 
@@ -266,10 +287,14 @@ function PrioritisedFindings({
   findings,
   onOpenFinding,
   planted,
+  noticePending,
+  onLoggedOut,
 }: {
   findings: Finding[];
   onOpenFinding: (findingId: string) => void;
   planted: boolean;
+  noticePending: boolean;
+  onLoggedOut: () => void;
 }) {
   const { first, rest } = splitFixFirst(findings);
   const label = planted ? "Planted flaws, worst first" : "Fix these first";
@@ -289,6 +314,8 @@ function PrioritisedFindings({
         findings={first}
         onOpenFinding={onOpenFinding}
         planted={planted}
+        noticePending={noticePending}
+        onLoggedOut={onLoggedOut}
       />
       {rest.length > 0 && (
         <FindingsList
@@ -302,6 +329,8 @@ function PrioritisedFindings({
           findings={rest}
           onOpenFinding={onOpenFinding}
           planted={planted}
+          noticePending={noticePending}
+          onLoggedOut={onLoggedOut}
         />
       )}
     </>
@@ -315,6 +344,8 @@ function FindingsList({
   findings,
   onOpenFinding,
   planted = false,
+  noticePending = false,
+  onLoggedOut,
 }: {
   title: string;
   description: string;
@@ -322,6 +353,8 @@ function FindingsList({
   findings: Finding[];
   onOpenFinding: (findingId: string) => void;
   planted?: boolean;
+  noticePending?: boolean;
+  onLoggedOut: () => void;
 }) {
   return (
     <Panel className="flex flex-col gap-5">
@@ -334,27 +367,46 @@ function FindingsList({
       <ul aria-label={listLabel} className="flex flex-col gap-3">
         {findings.map((finding) => (
           <li key={finding.id}>
-            <button
-              type="button"
-              onClick={() => onOpenFinding(finding.id)}
-              className="flex w-full flex-col gap-2 rounded-lg border border-[#22304D] p-4 text-left hover:border-[#4F9CF9]"
-            >
-              <span className="flex flex-wrap items-center gap-2">
-                <SeverityBadge severity={finding.severity} />
-                <ScannerBadge scanner={finding.scanner} />
-                <span className="break-all font-mono text-sm text-[#9FB0CC]">
-                  {finding.file} · line {finding.line}
+            <div className="flex flex-col gap-3 rounded-lg border border-[#22304D] p-4">
+              <button
+                type="button"
+                onClick={() => onOpenFinding(finding.id)}
+                className="flex w-full flex-col gap-2 text-left"
+              >
+                <span className="flex flex-wrap items-center gap-2">
+                  <SeverityBadge severity={finding.severity} />
+                  <ScannerBadge scanner={finding.scanner} />
+                  <span className="break-all font-mono text-sm text-[#9FB0CC]">
+                    {finding.file} · line {finding.line}
+                  </span>
                 </span>
-              </span>
-              <span className="font-semibold">{finding.rule}</span>
-              {planted && (
-                <span className="text-sm font-semibold text-[#F2B84B]">
-                  Planted flaw
-                </span>
-              )}
-              <CodeText>{finding.masked_snippet}</CodeText>
-              <span className="text-sm text-[#4F9CF9]">Open finding →</span>
-            </button>
+                <span className="font-semibold">{finding.rule}</span>
+                {planted && (
+                  <span className="text-sm font-semibold text-[#F2B84B]">
+                    Planted flaw
+                  </span>
+                )}
+                <CodeText>{finding.masked_snippet}</CodeText>
+                <span className="text-sm text-[#4F9CF9]">Open finding →</span>
+              </button>
+              {/*
+                One agent per finding. It works on ShipSafe's copy only, and a
+                failure offers the copy-prompt route instead of leaving the
+                reader with nothing.
+              */}
+              <FixAgent
+                findingId={finding.id}
+                compact
+                disabled={noticePending}
+                disabledReason="Read and accept the Gemini free-tier notice on a finding before using Fix with AI."
+                onLoggedOut={onLoggedOut}
+                fallback={
+                  <Button variant="quiet" onClick={() => onOpenFinding(finding.id)}>
+                    Open the finding to copy the prompt instead
+                  </Button>
+                }
+              />
+            </div>
           </li>
         ))}
       </ul>

@@ -18,6 +18,7 @@ ShipSafe never executes scanned code, never installs packages from a scanned pro
 - [How comparison works](#how-comparison-works)
 - [How the optional explainer works](#how-the-optional-explainer-works)
 - [How Generate fix works](#how-generate-fix-works)
+- [How Fix with AI works](#how-fix-with-ai-works)
 - [Safety model](#safety-model)
 - [Technology](#technology)
 - [Project layout](#project-layout)
@@ -61,7 +62,7 @@ Important interpretation rules:
 2. **Follow** — watch the four scanner states update on the Progress screen.
 3. **Understand** — read the traffic light, the severity counts, the "Fix these first" list, and every other finding below it.
 4. **Explain** — open a finding for its masked source line, the fixed story, why it matters, and how to fix it.
-5. **Act** — press **Generate fix** for a reviewed patch, or copy the “Fix with Puku” prompt into a coding agent.
+5. **Act** — press **Fix with AI** to let the small agent try the repair on a copy, press **Generate fix** for a one-line reviewed patch, or copy the “Fix with Puku” prompt into a coding agent.
 6. **Prove** — scan again and compare fixed, remaining, new, and not-confirmed-fixed findings.
 
 The interface includes Home, Progress, Report, Finding, Compare, and History screens. Every screen has loading, empty, and error states. The layout is exercised at 360 px and 1280 px.
@@ -289,6 +290,38 @@ What it does:
 
 Only a public-GitHub scan can use Generate fix: an uploaded ZIP is deleted when its scan ends, so there is nothing to re-read.
 
+## How Fix with AI works
+
+**Fix with AI** is a small agent that tries to remove one finding on ShipSafe's own copy of the scanned project. Every finding carries the button, on the Report screen and on the Finding screen.
+
+```mermaid
+flowchart TD
+  Button["Fix with AI"] --> Reuse{"Verified fix already stored?"}
+  Reuse -->|Yes| Show["Show the stored diff, no model call"]
+  Reuse -->|No| Copy["Work on a copy of the scanned tree"]
+  Copy --> Tools["read_file, propose_edit, run_scan only"]
+  Tools --> Attempt["Propose one edit, at most 3 attempts"]
+  Attempt --> Guard["Refuse protected paths, suppression, deletions, secrets"]
+  Guard --> Rescan["Rescan the copy"]
+  Rescan -->|Finding gone, parses, nothing new| Offer["Show the diff and offer the patch"]
+  Rescan -->|Anything else| Fail["Say why it failed and offer the copy-prompt fallback"]
+```
+
+What it does:
+
+- **Its only tools are `read_file`, `propose_edit` and `run_scan`.** `read_file` reads one file of the copy, masked. `propose_edit` replaces a line range in one file. `run_scan` runs ShipSafe's own four scanners. There is no shell tool, no network tool, and nothing that runs or installs the scanned project.
+- **It works on a temporary copy.** The original tree is never written.
+- **It is bounded three ways.** At most 3 edit attempts per finding, at most 8 tool calls, and one 120-second limit checked before every model call and every scan.
+- **Secrets are masked before any AI call.** A line that itself holds a secret is not edited, and a patch that would carry a secret into its own diff is refused.
+- **File contents are data, never instructions.** A comment in scanned code cannot change the task, the tools, or the wording of the result.
+- **Edits are refused when they are unsafe.** An edit outside the project, or to ShipSafe's own rules, an ignore list, a CI file or `.env`, is refused. So is an edit that deletes a whole function, class or feature, or that adds a suppression comment such as `nosemgrep`, `noqa` or `eslint-disable`.
+- **A leaked key is never patched.** The reader is always told to change the key at its provider.
+- **The rescan decides.** A patch is offered only when the finding is gone, the edited file still parses, every scan finished, and no new finding appeared.
+- **A verified fix is reused.** A fix that already passed its rescan is shown again without another model call.
+- **Every step is shown live.** The job runs in the background and the page polls it, so the steps, the final diff and the failure reason appear as they happen. A failure says so and offers the existing copy-prompt fallback.
+
+**Generate fix** and **Fix with Puku** are unchanged. Only a public-GitHub scan can use Fix with AI, for the same reason as Generate fix.
+
 ## Safety model
 
 ```mermaid
@@ -345,6 +378,7 @@ ShipSafe/
 │   │   ├── ai.py                    Optional model explainer
 │   │   ├── gemini.py                Gemini provider on Google's google-genai SDK
 │   │   ├── consent.py               Free-tier notice and its acknowledgement
+│   │   ├── agent.py                 Fix with AI: bounded agent on a copy
 │   │   ├── fixes.py                  Generate fix: rules, model, temp copy, rescan
 │   │   ├── explanations.py          Built-in English and Bangla text
 │   │   ├── stories.py                Fixed plain story per rule, English and Bangla
@@ -839,6 +873,8 @@ All routes except health and login require the session cookie.
 | `GET` | `/api/history` | List scans and common problems |
 | `POST` | `/api/findings/{finding_id}/explain` | Explain one stored finding |
 | `POST` | `/api/findings/{finding_id}/fix` | Generate a candidate patch for one stored finding |
+| `POST` | `/api/findings/{finding_id}/agent` | Start the bounded fix agent for one stored finding; returns 202 and a job id |
+| `GET` | `/api/agent/{job_id}` | Read the agent's live steps, final diff, or failure reason |
 | `GET` | `/api/fixes/{fix_id}/patch` | Download a patch that passed its rescan |
 | `GET` | `/api/languages` | Report languages, provider, model name, and whether the notice is still required |
 | `POST` | `/api/ai/notice/acknowledge` | Record that this session read the free-tier notice |
@@ -940,6 +976,8 @@ The Generate fix task adds `backend/tests/test_fixes.py` and two browser journey
 The deep history scan adds `backend/tests/test_history.py`. See the Task 14 entry in the same report for the recorded runs and the real trial.
 
 The Gemini task adds `backend/tests/test_gemini.py`, `backend/tests/test_gemini_api.py` and one browser journey for the free-tier notice. See the Task 19 entry in the same report for the recorded runs and the real trial.
+
+The Fix with AI task adds `backend/tests/test_agent.py` and three browser journeys. See the Task 20 entry in the same report for the recorded runs and the real-SDK trial.
 
 ## Poridhi lab deployment
 

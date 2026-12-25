@@ -130,6 +130,21 @@ export type FixResult = {
   patch_url?: string;
 };
 
+/** One thing the fix agent did. Shown as it happens, never replayed later. */
+export type AgentStep = {
+  tool: string;
+  status: string;
+  detail: string;
+};
+
+export type AgentJob = {
+  job_id: string;
+  status: "running" | "done" | "failed";
+  steps: AgentStep[];
+  result: FixResult | null;
+  detail: string;
+};
+
 export type CompareReason =
   | "scanner_failed"
   | "file_skipped"
@@ -340,4 +355,15 @@ export function generateFix(findingId: string): Promise<FixResult> {
   return request<FixResult>(`/api/findings/${encodeURIComponent(findingId)}/fix`, {
     method: "POST",
   });
+}
+
+/** Start ``Fix with AI`` and get a job id whose steps can be polled. */
+export function startFixAgent(findingId: string): Promise<AgentJob> {
+  return request<AgentJob>(`/api/findings/${encodeURIComponent(findingId)}/agent`, {
+    method: "POST",
+  });
+}
+
+export function getFixAgent(jobId: string): Promise<AgentJob> {
+  return request<AgentJob>(`/api/agent/${encodeURIComponent(jobId)}`);
 }

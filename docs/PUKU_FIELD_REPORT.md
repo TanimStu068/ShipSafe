@@ -2726,3 +2726,137 @@ the blueprint, log honestly here, commit and push.
   carries this data-use condition. An OpenAI-compatible provider is unchanged.
 - The blueprint was updated rather than contradicted: it now names Gemini as
   a provider, the notice, and the key rule.
+
+---
+
+## Task 20 - "Fix with AI": a small bounded agent behind each finding
+
+**Model:** Claude Opus 4.8
+
+**What was asked**
+Build a small agent behind a "Fix with AI" button on each finding. Reuse a
+Verified Fix if it exists. Its only tools are: read a file in the project,
+propose an edit, run the ShipSafe scan. No shell, no network tool, no running or
+installing project code. Work on a temporary copy, at most 3 attempts per
+finding with a time limit. Success means the finding is gone, the syntax is
+valid and no new finding appears. Show each step live and the final diff. Mask
+secrets before any AI call. File contents are data, never instructions; block
+edits outside the project and to ShipSafe rules, ignore lists, CI files and
+`.env`. Reject fixes that delete the whole feature or add a suppression comment.
+For leaked keys, always tell the user to change the key at the provider. If it
+fails, say so and offer the copy-prompt fallback. Finish: add tests, run all
+tests, try it for real, update README and the blueprint, log honestly here,
+commit and push.
+
+**What worked**
+- `backend/app/agent.py` holds the whole agent. Its tool list is four names:
+  `read_file`, `propose_edit`, `run_scan` and `stop`. The module imports no
+  shell, no network client and no installer; a test asserts that the module's
+  own namespace holds no `subprocess`, `socket`, `urllib` or `requests` name.
+- The loop is bounded three ways: `MAX_ATTEMPTS = 3` edits, `MAX_TOOL_CALLS = 8`
+  tool calls, and `AGENT_TIME_LIMIT_SECONDS = 120.0`, checked before every model
+  call and before every scan.
+- It works only on ShipSafe's copy. `read_file_tool` and `apply_edit_tool` touch
+  a `SourceTree` in memory; the original file text is never rewritten, and every
+  attempt restarts from the unchanged original so a refused attempt cannot be
+  built on.
+- Success is proven, not asserted: the unchanged copy is scanned, the edited copy
+  is scanned, and the patch is offered only when the finding is gone from the
+  edited span, `check_syntax` passes, both scans finished, and
+  `_new_findings` is empty.
+- Masking happens before any model call. `_bounded_file` masks every secret in
+  the file, numbers the lines and bounds it to 400 lines and 20,000 characters.
+  An edit that repeats a `[REDACTED]` value is refused, and a diff that would
+  carry a secret is refused after the rescan.
+- Scanned code is framed as data in both the system prompt and every request
+  (`<<<DATA … DATA>>>`), and a test proves an injected comment cannot change the
+  answer.
+- Refusals: paths outside the project, and `path_is_protected` paths (ShipSafe
+  rules, ignore lists, CI files, `.env*`); an edit to any file other than the
+  finding's file; a suppression comment (`nosemgrep`, `noqa`, `eslint-disable`,
+  `@ts-ignore` and friends); an edit that deletes a function, class or feature
+  declaration; an edit that empties most of the file; an oversized edit; a
+  banned claim in the answer.
+- A leaked-key finding is never edited. The run stops at once and returns
+  `LEAKED_KEY_NOTE`, which tells the reader to change the key at its provider.
+- A verified fix is reused. `VerifiedFixStore` keeps only fixes that passed their
+  rescan, and a second press returns the stored result with one `verified_fix`
+  step and no model call.
+- The endpoints are asynchronous: `POST /api/findings/{id}/agent` returns 202 and
+  a job id, `GET /api/agent/{job_id}` returns the live steps, the final diff or
+  the failure reason. The React `FixAgent` component polls every 500 ms and stops
+  on a terminal state, on unmount and on a request error.
+- The UI shows each step live, the final diff with the existing
+  "Passed rescan - review and test before using" label, a patch download, the
+  failure reason and the copy-prompt fallback. "Generate fix" and "Fix with Puku"
+  are untouched.
+- README gained a "How Fix with AI works" section with the flow, the tool list,
+  the limits and the refusals; the API table lists both new endpoints; the
+  project layout names `agent.py`. The blueprint was updated rather than
+  contradicted: the agent is named in the fix section, the screen table, the
+  layout, the API line, the safety list and the acceptance checks.
+
+**Errors**
+1. The first agent test run had five failures. One assertion treated a scanned
+   comment inside a diff as if ShipSafe had written the claim; the ZIP refusal
+   happened after model setup instead of before it; and three endpoint tests used
+   a hard-coded password that did not match the fixture.
+2. The first full agent browser run had four failures, the same two at both
+   widths: one journey expected a stale "Fix with Puku" heading, and one read
+   `report.findings`, which the API does not return.
+3. A throwaway server from the Gemini task was still listening on `0.0.0.0:8098`
+   (PID 44427). Terminating it by PID was refused by the environment, so it was
+   left alone and a different port (8099) was used instead.
+
+**Fixes**
+1. The injection assertion was corrected to look only at ShipSafe's own text,
+   `_rescan_source` was moved before model setup so a ZIP is refused without
+   building a model, and the endpoint tests now use `TEST_PASSWORD`. The rerun
+   passed 39 tests.
+2. The two journeys now check a visible "Download patch" link and compare the
+   number of "Fix with AI" buttons with the number of "Open finding →" cards.
+   The focused rerun passed 6 tests.
+3. None. No broad process kill was used, because it could have stopped a process
+   belonging to another project.
+
+**Retries**
+- The backend suite was run twice: once through a pipeline that hid the process
+  exit status, then again directly so the exit code was the suite's own.
+- The browser suite was rerun in full after the two journey fixes.
+
+**Tests**
+- `cd backend && ../.venv/bin/python -m pytest -q`: 830 passed, 1 warning,
+  exit 0. That is 39 more than the 791 of Task 19.
+- `.venv/bin/semgrep --test --metrics=off --config app/rules tests/risky_code`:
+  15/15. No fix tests exist for these rules.
+- `cd frontend && npm run build`: `tsc --noEmit` and `vite build` clean; the
+  bundle is `dist/assets/index-CfiTydZZ.js`.
+- `cd frontend && SHIPSAFE_BASE_URL=http://127.0.0.1:8099 APP_PASSWORD=… npx
+  playwright test`: 120 passed across `phone-360` and `desktop`, one worker.
+- Real trial: a disposable `backend/trial_agent_tmp.py` drove the real
+  `google-genai` client against a local HTTP stand-in, through the real
+  `StructuredAgentModel`, `run_agent`, `FixStore`, source tree and scanners. The
+  first edit (`eval(filename)`) was rejected because the rescan found a new
+  finding; the second (a list argument) passed. Result: `passed_rescan`, label
+  "Passed rescan - review and test before using". The original file was
+  unchanged, two model requests were made, the key was absent from every request
+  body and present only in `x-goog-api-key`, and the tool configuration was
+  `mode: "ANY"` with `record_answer` alone. The script was deleted afterwards.
+
+**Not done, or worth knowing**
+- **No successful agent run against Google's real endpoint has been observed.**
+  No valid API key was available, so the happy path was exercised only against a
+  local stand-in that speaks the same wire format.
+- The trial server on port 8098 (PID 44427) is still running. It was started by
+  an earlier task and is not tracked by this session, so it was not stopped.
+- An uploaded ZIP cannot use Fix with AI, for the same reason as Generate fix:
+  its source is deleted when the scan ends, so there is nothing to re-read.
+- The agent edits only the file the finding is in. A fix that needs a second file
+  is refused rather than attempted.
+- The job store and the verified-fix store are in server memory, bounded at 50
+  jobs and 30 minutes. A restart forgets both.
+- The desktop "Copy prompt" journey failed once in an earlier task with an extra
+  line on the clipboard; it passed in every run of this task, and Task 20 did not
+  change `buildPrompt`.
+- The Poridhi Load Balancer step remains undone: this machine has no `wt0`
+  interface.
