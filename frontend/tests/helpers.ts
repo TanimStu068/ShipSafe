@@ -98,3 +98,20 @@ export async function hasHorizontalOverflow(page: Page): Promise<boolean> {
       document.documentElement.clientWidth + 1,
   );
 }
+
+/**
+ * A ZIP with enough risky lines that the "All other findings" list needs
+ * several pages. Used to check that a reader keeps their page when a fix
+ * finishes above them.
+ */
+export function manyFindingsZip(count: number = 25): Buffer {
+  const lines = ["import subprocess", ""];
+  for (let index = 0; index < count; index += 1) {
+    lines.push(`def export_${index}(filename):`);
+    lines.push(
+      `    return subprocess.check_output("tar ${index} " + filename, shell=True)`,
+    );
+    lines.push("");
+  }
+  return zipBuffer({ "app/report.py": lines.join("\n") });
+}

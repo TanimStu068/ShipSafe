@@ -638,9 +638,15 @@ function AllFindings({
 
   // A new filter always starts at the first page, so the reader is never left
   // on a page that no longer exists.
+  //
+  // Only the filter is watched. The findings array is rebuilt on every render
+  // of the report, so watching it would send the reader back to page 1 each
+  // time anything above changed - including the moment a fix finished. A list
+  // that shrinks instead leaves the page number alone and `paginate` clamps
+  // it, so the reader keeps their place.
   useEffect(() => {
     setPage(1);
-  }, [filters, findings]);
+  }, [filters]);
 
   const matching = filterFindings(findings, filters);
   const windowed = paginate(matching, page, PAGE_SIZE);

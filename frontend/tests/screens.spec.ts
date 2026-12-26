@@ -5,6 +5,7 @@ import {
   hasPassword,
   injectionZip,
   login,
+  manyFindingsZip,
   mixedZip,
   riskyZip,
   unparseableZip,
@@ -602,6 +603,88 @@ test.describe("ShipSafe screens", () => {
     await expect(page.getByRole("link", { name: "Download patch" })).toHaveCount(0);
     await expect(page.getByRole("link", { name: "Download fixed ZIP" })).toHaveCount(0);
     await expect(page.getByText("Apply fix")).toHaveCount(0);
+  });
+
+  test("A fix finishing leaves the reader on their own page of the list", async ({
+    page,
+  }) => {
+    const diff = [
+      "--- a/app/report.py",
+      "+++ b/app/report.py",
+      "@@ -5 +5 @@",
+      '-    return subprocess.check_output("tar " + filename, shell=True)',
+      '+    return subprocess.check_output(["tar", filename])',
+      "",
+    ].join("\n");
+
+    // The job stays running until this test says otherwise, so the page can be
+    // checked before and after the fix without racing the mock.
+    let release = false;
+    await page.route("**/api/findings/*/agent", (route) =>
+      route.fulfill({
+        status: 202,
+        contentType: "application/json",
+        body: JSON.stringify({
+          job_id: "job-page",
+          status: "running",
+          steps: [
+            { tool: "read_file", status: "ok", detail: "Read app/report.py." },
+          ],
+          result: null,
+          detail: "",
+        }),
+      }),
+    );
+    await page.route("**/api/agent/job-page", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          job_id: "job-page",
+          status: release ? "done" : "running",
+          steps: [
+            { tool: "read_file", status: "ok", detail: "Read app/report.py." },
+            { tool: "run_scan", status: "ok", detail: "The finding is gone." },
+          ],
+          result: release
+            ? {
+                status: "passed_rescan",
+                source: "ai",
+                label: "Passed rescan - review and test before using",
+                file: "app/report.py",
+                notes: ["Attempt 1: It removes the shell."],
+                fix_id: "abc123",
+                diff,
+                patch_url: "/api/fixes/abc123/patch",
+                zip_url: "/api/fixes/abc123/zip",
+              }
+            : null,
+          detail: "",
+        }),
+      }),
+    );
+
+    await scanAndOpenReport(page, manyFindingsZip());
+
+    // Walk to the last page of "All other findings", the way a reader reading
+    // down the report would.
+    const next = page.getByRole("button", { name: "Next" });
+    while (await next.isEnabled()) await next.click();
+    const lastPage = await page.getByText(/^Page \d+ of \d+$/).innerText();
+    expect(lastPage).not.toBe("Page 1 of " + lastPage.split(" of ")[1]);
+
+    // Press Fix with AI on a finding on this page.
+    await page.getByRole("button", { name: "Fix with AI" }).last().click();
+    await expect(page.getByRole("list", { name: "Fix agent steps" }).first()).toBeVisible();
+    release = true;
+
+    // The result arrives, which re-renders the report above the list.
+    await expect(
+      page.getByText("Passed rescan - review and test before using").first(),
+    ).toBeVisible();
+
+    // The reader is still on the page they were reading.
+    await expect(page.getByText(lastPage)).toBeVisible();
   });
 
   test("Every finding on the report has its own Fix with AI button", async ({ page }) => {
