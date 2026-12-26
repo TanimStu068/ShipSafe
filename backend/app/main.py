@@ -62,6 +62,7 @@ from .config import (
     load_settings,
 )
 from .apply import ApplyError, apply_patches_to_text, apply_to_text, parse_patch
+from .rescan import RescanUnavailable, plan_rescan
 from .db import ScanStore
 from .compare import compare_scans
 from .demo import DemoUnavailable, generate_demo_tree, is_demo_source
@@ -70,6 +71,7 @@ from .prompts import build_finding_prompt
 from .fetch import (
     STAGE_CONNECT,
     STAGE_FETCH,
+    STAGE_READ,
     IntakeError,
     SourceTree,
     load_from_github,
@@ -91,6 +93,13 @@ from .verdict import compute_verdict
 
 API_PREFIX = "/api"
 logger = logging.getLogger("shipsafe.api")
+
+# Why a rescan with fixes cannot be offered. The fixes were proven against the
+# copy ShipSafe held, so without that copy there is nothing to apply them to.
+RESCAN_COPY_GONE = (
+    "ShipSafe no longer holds a copy of this code, so it cannot scan it again "
+    "with your fixes applied. Upload the ZIP again to scan it afresh."
+)
 
 
 class LoginRequest(BaseModel):
@@ -550,6 +559,105 @@ def create_app() -> FastAPI:
                 scan_slots.release()
 
         threading.Thread(target=work, name=f"shipsafe-rescan-{job.job_id[:8]}", daemon=True).start()
+        return job.as_dict()
+
+    @app.get(f"{API_PREFIX}/scans/{{scan_id}}/rescan-fixes")
+    def rescan_with_fixes_state(scan_id: str, request: Request) -> dict[str, object]:
+        """Whether this scan can be scanned again with its proven fixes applied.
+
+        Only the copy ShipSafe still holds can be rescanned this way: the fixes
+        were proven against it, so applying them to anything else would be a
+        change nobody checked.
+        """
+        require_login(request, load_settings(), sessions)
+        if store.get_scan(scan_id) is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Scan not found."
+            )
+        tree = app.state.temp_trees.get(scan_id)
+        fixed_files = app.state.scan_fixes.files(scan_id)
+        if tree is None:
+            return {
+                "scan_id": scan_id,
+                "available": False,
+                "fixed_files": [],
+                "reason": RESCAN_COPY_GONE,
+            }
+        return {
+            "scan_id": scan_id,
+            "available": True,
+            "fixed_files": fixed_files,
+            "reason": "",
+        }
+
+    @app.post(
+        f"{API_PREFIX}/scans/{{scan_id}}/rescan-fixes/progress",
+        status_code=status.HTTP_202_ACCEPTED,
+    )
+    def rescan_with_fixes(scan_id: str, request: Request) -> dict[str, object]:
+        """Scan the held copy again with every proven fix applied to it.
+
+        This is how a reader sees what their fixes achieved. The original scan
+        is never rewritten: the result is a new scan whose parent is this one,
+        so the two can be compared.
+        """
+        require_login(request, load_settings(), sessions)
+        if store.get_scan(scan_id) is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Scan not found."
+            )
+        tree = app.state.temp_trees.get(scan_id)
+        if tree is None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT, detail=RESCAN_COPY_GONE
+            )
+        # Built before a job exists, so a project whose fixes cannot be put
+        # together is refused immediately rather than after a long scan.
+        try:
+            plan = plan_rescan(tree, app.state.scan_fixes.diffs(scan_id))
+        except RescanUnavailable as error:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT, detail=str(error)
+            ) from error
+
+        _take_scan_slot(scan_slots)
+        job = jobs.create()
+
+        def report(name: str, state: str) -> None:
+            jobs.set_scanner(job.job_id, name, state)
+            stage_state = RUNNING if state == "running" else DONE
+            jobs.set_stage(job.job_id, name, stage_state)
+
+        def work() -> None:
+            try:
+                for key in (STAGE_CONNECT, STAGE_FETCH, STAGE_READ):
+                    jobs.set_stage(job.job_id, key, DONE)
+                jobs.set_stage(job.job_id, STAGE_REPORT, RUNNING)
+                try:
+                    record = _store_scan(
+                        store,
+                        plan.tree,
+                        on_scanner=report,
+                        temp_trees=app.state.temp_trees,
+                        parent_scan_id=scan_id,
+                    )
+                except Exception:
+                    logger.error("rescan with fixes %s failed", job.job_id)
+                    jobs.fail(
+                        job.job_id,
+                        "The scan could not be completed.",
+                        reason="scan_failed",
+                        stage=STAGE_REPORT,
+                    )
+                    return
+                jobs.set_stage(job.job_id, STAGE_REPORT, DONE)
+                jobs.finish(job.job_id, str(record["id"]))
+            finally:
+                scan_slots.release()
+
+        threading.Thread(
+            target=work, name=f"shipsafe-rescan-fixes-{job.job_id[:8]}", daemon=True
+        ).start()
         return job.as_dict()
 
     @app.get(f"{API_PREFIX}/scans/{{scan_id}}/compare/{{old_id}}")
@@ -1240,6 +1348,7 @@ def _store_scan(
     tree: SourceTree,
     on_scanner: Callable[[str, str], None] | None = None,
     temp_trees: TemporaryTreeStore | None = None,
+    parent_scan_id: str = "",
 ) -> dict[str, object]:
     result = run_scanners(tree, on_scanner=on_scanner)
     verdict = compute_verdict(
@@ -1255,6 +1364,7 @@ def _store_scan(
         notes=result.notes,
         coverage=result.coverage,
         scanner_failures=result.scanner_failures,
+        parent_scan_id=parent_scan_id,
     )
     record = store.get_scan(scan_id)
     if record is None:  # pragma: no cover - the row was just written

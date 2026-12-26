@@ -13,15 +13,18 @@ import { extraNotes } from "../notes";
 import { Button, CodeText, Icon } from "./ui";
 
 /**
- * ``Fix with AI``: one button, one status line, and the final diff.
+ * ``Fix with AI``: one button, a live list of what the agent is doing, and the
+ * final diff.
  *
  * Nothing here decides anything. The server runs the agent on its own copy of
  * the code, and the diff is shown only after the rescan proved the finding is
  * gone. A failure is said plainly and leaves the copy-prompt fallback in reach.
  *
- * The steps a running job took are not listed one by one. The agent reports a
- * refusal once per attempt, so a reader who saw the list saw the same message
- * three times; here they see one status and, when the job ends, one message.
+ * While the job runs, the list shows what the server has actually reported so
+ * far, one line per phase. It is never a timer and never a guess: a phase that
+ * has not been reported is not shown. A refused attempt is folded into the
+ * phase it belongs to, so a reader sees the phases and not the same refusal
+ * three times.
  */
 export function FixAgent({
   findingId,
@@ -181,12 +184,8 @@ export function FixAgent({
         </p>
       )}
 
-      {/* One status while the job runs, however many steps it takes. */}
-      {running && (
-        <p role="status" aria-live="polite" className="ss-body-2">
-          {runningStatus(steps)}
-        </p>
-      )}
+      {/* The phases the server has really reported, ticked as they finish. */}
+      {running && <AgentPhases steps={steps} />}
 
       {failed && (
         <div role="alert" className="ss-state">
@@ -292,19 +291,99 @@ function ApplyFix({ file }: { file: string }) {
   );
 }
 
+/** The phases of a fix, in the order the server runs them. */
+const PHASE_ORDER: AgentPhaseKey[] = ["read", "edit", "scan"];
+
+type AgentPhaseKey = "read" | "edit" | "scan";
+
+type PhaseView = {
+  key: AgentPhaseKey;
+  label: string;
+  state: "running" | "done" | "failed";
+  /** How many times this phase ran, so a second attempt is visible. */
+  runs: number;
+};
+
 /**
- * One line for a running job, whatever its steps were.
+ * The phases of one fix, folded from the server's own step list.
  *
- * The agent's own steps repeat a refusal once per attempt, which is why they
- * are not listed here: a reader gets one status, not three copies of it.
+ * The server reports a step per tool call, and a refused attempt produces
+ * another. Folding them into one line per phase keeps the list short and stops
+ * a reader seeing the same refusal once per attempt.
  */
-function runningStatus(steps: AgentStep[]): string {
-  const last = steps[steps.length - 1];
-  if (last?.tool === "verified_fix") {
-    return "Reusing the fix ShipSafe already proved for this finding.";
+function foldPhases(steps: AgentStep[]): PhaseView[] {
+  const views = new Map<AgentPhaseKey, PhaseView>();
+  for (const step of steps) {
+    const key = phaseKeyOf(step.tool);
+    if (!key) continue;
+    const current = views.get(key);
+    const state =
+      step.status === "rejected" ? "failed" : step.status === "ok" ? "done" : "running";
+    if (!current) {
+      views.set(key, { key, label: PHASE_LABEL[key], state, runs: 1 });
+      continue;
+    }
+    // A later step decides the phase: a refused attempt followed by a good one
+    // leaves the phase done, not failed.
+    views.set(key, { ...current, state, runs: current.runs + 1 });
   }
-  if (last?.tool === "run_scan") {
-    return "Checking the change with ShipSafe's scanners.";
-  }
-  return "Working on ShipSafe's copy. Nothing in your project is changed or run.";
+  return PHASE_ORDER.flatMap((key) => {
+    const view = views.get(key);
+    return view ? [view] : [];
+  });
+}
+
+function phaseKeyOf(tool: string): AgentPhaseKey | null {
+  if (tool === "read_file") return "read";
+  if (tool === "propose_edit") return "edit";
+  if (tool === "run_scan") return "scan";
+  return null;
+}
+
+const PHASE_LABEL: Record<AgentPhaseKey, string> = {
+  read: "Reading the file from ShipSafe's copy",
+  edit: "Writing a change",
+  scan: "Checking the change with ShipSafe's scanners",
+};
+
+/**
+ * The live list of what the agent is doing.
+ *
+ * Every line comes from a step the server has already reported. Nothing is
+ * timed, so a phase that has not started is simply not there.
+ */
+function AgentPhases({ steps }: { steps: AgentStep[] }) {
+  const phases = foldPhases(steps);
+  const runningPhase = phases.find((phase) => phase.state === "running");
+  return (
+    <div className="ss-state flex w-full flex-col gap-2">
+      <p role="status" aria-live="polite" className="ss-body-2">
+        {runningPhase
+          ? `${runningPhase.label}…`
+          : "Working on ShipSafe's copy. Nothing in your project is changed or run."}
+      </p>
+      {phases.length > 0 && (
+        <ol aria-label="Fix agent steps" className="ss-list">
+          {phases.map((phase) => (
+            <li key={phase.key} className="ss-row" style={{ gap: "var(--ss-2)" }}>
+              <Icon
+                name={
+                  phase.state === "done"
+                    ? "check"
+                    : phase.state === "failed"
+                      ? "cross"
+                      : "spinner"
+                }
+                spinning={phase.state === "running"}
+              />
+              <span className={phase.state === "running" ? undefined : "ss-muted"}>
+                {phase.label}
+                {phase.runs > 1 ? ` (attempt ${phase.runs})` : ""}
+              </span>
+            </li>
+          ))}
+        </ol>
+      )}
+    </div>
+  );
 }

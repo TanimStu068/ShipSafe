@@ -66,6 +66,8 @@ export default function App() {
   const [route, setRoute] = useState<Route>(() => parseRoute(window.location.pathname));
   const [scanInput, setScanInput] = useState<{ url?: string; file?: File } | null>(null);
   const [rescanOf, setRescanOf] = useState<string | null>(null);
+  // The scan whose held copy is scanned again with every proven fix applied.
+  const [rescanFixesOf, setRescanFixesOf] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [demoBusy, setDemoBusy] = useState(false);
   const [demoProblem, setDemoProblem] = useState<string | null>(null);
@@ -158,6 +160,7 @@ export default function App() {
     (input: { url?: string; file?: File }) => {
       setScanInput(input);
       setRescanOf(null);
+      setRescanFixesOf(null);
       navigate({ name: "progress" });
     },
     [navigate],
@@ -166,6 +169,17 @@ export default function App() {
   const startRescan = useCallback(
     (scanId: string) => {
       setRescanOf(scanId);
+      setScanInput(null);
+      setRescanFixesOf(null);
+      navigate({ name: "progress" });
+    },
+    [navigate],
+  );
+
+  const startRescanWithFixes = useCallback(
+    (scanId: string) => {
+      setRescanFixesOf(scanId);
+      setRescanOf(null);
       setScanInput(null);
       navigate({ name: "progress" });
     },
@@ -203,7 +217,9 @@ export default function App() {
   // A scan can only be followed if it was started from this tab.
   const progressInput = route.name === "progress" ? scanInput : null;
   const progressRescan = route.name === "progress" ? rescanOf : null;
-  const following = progressInput !== null || progressRescan !== null;
+  const progressRescanFixes = route.name === "progress" ? rescanFixesOf : null;
+  const following =
+    progressInput !== null || progressRescan !== null || progressRescanFixes !== null;
 
   const nav = {
     route,
@@ -255,6 +271,7 @@ export default function App() {
               key={attempt}
               input={progressInput ?? undefined}
               rescanOf={progressRescan ?? undefined}
+              rescanFixesOf={progressRescanFixes ?? undefined}
               onDone={(scanId) => navigate({ name: "report", scanId })}
               onCancelled={() => navigate({ name: "home" })}
               onRetry={() => setAttempt((value) => value + 1)}
@@ -279,6 +296,7 @@ export default function App() {
                 navigate({ name: "finding", scanId: route.scanId, findingId })
               }
               onRescan={startRescan}
+              onRescanWithFixes={startRescanWithFixes}
               onCompare={openCompare}
               onNewScan={() => navigate({ name: "home" })}
               onOpenHistory={() => navigate({ name: "history" })}

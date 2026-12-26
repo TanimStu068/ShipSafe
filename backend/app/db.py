@@ -33,7 +33,8 @@ CREATE TABLE IF NOT EXISTS scans (
     scanner_failures TEXT NOT NULL DEFAULT '{}',
     skipped_files INTEGER NOT NULL DEFAULT 0,
     notes TEXT NOT NULL DEFAULT '[]',
-    coverage TEXT NOT NULL DEFAULT '{}'
+    coverage TEXT NOT NULL DEFAULT '{}',
+    parent_scan_id TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS findings (
     id TEXT PRIMARY KEY,
@@ -62,6 +63,7 @@ def _now() -> str:
 ADDED_COLUMNS = (
     ("scans", "coverage", "TEXT NOT NULL DEFAULT '{}'"),
     ("scans", "scanner_failures", "TEXT NOT NULL DEFAULT '{}'"),
+    ("scans", "parent_scan_id", "TEXT NOT NULL DEFAULT ''"),
     ("findings", "subject", "TEXT NOT NULL DEFAULT ''"),
 )
 
@@ -109,6 +111,7 @@ class ScanStore:
         notes: list[str],
         coverage: ScanCoverage | None = None,
         scanner_failures: dict[str, str] | None = None,
+        parent_scan_id: str = "",
     ) -> str:
         scan_id = uuid.uuid4().hex
         created_at = _now()
@@ -116,8 +119,8 @@ class ScanStore:
             self._connection.execute(
                 """
                 INSERT INTO scans
-                    (id, source, status, verdict, created_at, scanner_states, scanner_failures, skipped_files, notes, coverage)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (id, source, status, verdict, created_at, scanner_states, scanner_failures, skipped_files, notes, coverage, parent_scan_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     scan_id,
@@ -130,6 +133,7 @@ class ScanStore:
                     skipped_files,
                     json.dumps(notes),
                     json.dumps(coverage.as_dict() if coverage is not None else {}),
+                    parent_scan_id,
                 ),
             )
             self._connection.executemany(
@@ -338,6 +342,9 @@ def _scan_dict(row: sqlite3.Row, finding_rows: list[sqlite3.Row]) -> dict[str, o
         "notes": json.loads(row["notes"]),
         "counts": _counts(found),
         "findings": findings,
+        # The scan this one was produced from by rescanning with fixes applied.
+        # Empty for a scan the reader started themselves.
+        "parent_scan_id": row["parent_scan_id"],
         # What this scan actually looked at. The comparison needs it to tell a
         # real fix from a finding that vanished because nothing read its file.
         "coverage": json.loads(row["coverage"] or "{}"),

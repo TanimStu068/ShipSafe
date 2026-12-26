@@ -8,7 +8,9 @@ import {
 } from "../api";
 import { FixAgent } from "../components/FixAgent";
 import { FindingDetail } from "../components/FindingDetail";
+import { ImprovedPanel } from "../components/ImprovedPanel";
 import { ProjectDownload } from "../components/ProjectDownload";
+import { RescanWithFixes } from "../components/RescanWithFixes";
 import { SEVERITY_COLOUR, SeverityDonut } from "../components/Charts";
 import { TrafficLight } from "../components/TrafficLight";
 import {
@@ -52,6 +54,8 @@ type ReportProps = {
   onOpenFinding: (findingId: string) => void;
   /** Repeat this scan. Only offered for a public GitHub source. */
   onRescan: (scanId: string) => void;
+  /** Scan the held copy again with every proven fix applied. */
+  onRescanWithFixes: (scanId: string) => void;
   /** Compare this scan with an earlier one. */
   onCompare: (scanId: string, oldId: string) => void;
   onNewScan: () => void;
@@ -75,6 +79,7 @@ export function ReportScreen({
   scanId,
   onOpenFinding,
   onRescan,
+  onRescanWithFixes,
   onCompare,
   onNewScan,
   onOpenHistory,
@@ -137,6 +142,19 @@ export function ReportScreen({
         onOpenHistory={onOpenHistory}
       />
 
+      {/* Only on a report that came from scanning the held copy again with
+          proven fixes applied, so its parent is the scan the reader started
+          with. Nothing is claimed here that the server's comparison did not
+          prove. */}
+      {report.parent_scan_id ? (
+        <ImprovedPanel
+          scanId={scanId}
+          parentScanId={report.parent_scan_id}
+          onCompare={onCompare}
+          onLoggedOut={onLoggedOut}
+        />
+      ) : null}
+
       <SummaryRow report={report} onRescan={onRescan} />
 
       <Panel className="flex flex-col gap-3">
@@ -151,6 +169,17 @@ export function ReportScreen({
           refresh={fixes}
           onLoggedOut={onLoggedOut}
         />
+        {/* A report that is itself the result of scanning with fixes applied
+            has nothing further to apply: its copy already holds every proven
+            fix. Scanning it again would only repeat the same scan. */}
+        {report.parent_scan_id ? null : (
+          <RescanWithFixes
+            scanId={scanId}
+            refresh={fixes}
+            onRescan={onRescanWithFixes}
+            onLoggedOut={onLoggedOut}
+          />
+        )}
       </Panel>
 
       {report.findings.length === 0 ? (

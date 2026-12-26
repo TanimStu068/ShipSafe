@@ -78,6 +78,11 @@ export type ScanReport = {
   notes: string[];
   counts: Counts;
   findings: Finding[];
+  /**
+   * The scan this one came from, when it was produced by scanning the held
+   * copy again with proven fixes applied. Empty otherwise.
+   */
+  parent_scan_id?: string;
 };
 
 /**
@@ -385,6 +390,29 @@ export function startRescan(scanId: string): Promise<ScanJob> {
   return request<ScanJob>(`/api/scans/${encodeURIComponent(scanId)}/rescan/progress`, {
     method: "POST",
   });
+}
+
+/** Whether this scan can be scanned again with its proven fixes applied. */
+export type RescanFixes = {
+  scan_id: string;
+  available: boolean;
+  /** The files a proven fix has changed, so the button can say what it will do. */
+  fixed_files: string[];
+  /** ShipSafe's own reason when it cannot. */
+  reason: string;
+};
+
+/** Ask whether the held copy can be scanned again with every proven fix in it. */
+export function getRescanFixes(scanId: string): Promise<RescanFixes> {
+  return request<RescanFixes>(`/api/scans/${encodeURIComponent(scanId)}/rescan-fixes`);
+}
+
+/** Scan the held copy again with every proven fix applied, as a followable job. */
+export function startRescanWithFixes(scanId: string): Promise<ScanJob> {
+  return request<ScanJob>(
+    `/api/scans/${encodeURIComponent(scanId)}/rescan-fixes/progress`,
+    { method: "POST" },
+  );
 }
 
 /** Compare the newer scan (first argument of the URL) with an older one. */

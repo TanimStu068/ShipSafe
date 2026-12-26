@@ -3,6 +3,7 @@ import {
   ApiError,
   getScanProgress,
   startRescan,
+  startRescanWithFixes,
   startScan,
   type ScanJob,
   type Stage,
@@ -26,6 +27,8 @@ type ProgressProps = {
   input?: { url?: string; file?: File };
   /** The stored scan to repeat. Absent for a fresh scan. */
   rescanOf?: string;
+  /** The stored scan whose held copy is scanned again with proven fixes applied. */
+  rescanFixesOf?: string;
   onDone: (scanId: string) => void;
   onCancelled: () => void;
   /** Start the same scan again from Home, with the same input. */
@@ -103,6 +106,7 @@ const EMPTY_STAGES: Record<StageKey, Stage> = {
 export function ProgressScreen({
   input,
   rescanOf,
+  rescanFixesOf,
   onDone,
   onCancelled,
   onRetry,
@@ -155,10 +159,13 @@ export function ProgressScreen({
 
     async function begin() {
       try {
-        // A rescan repeats the stored repository; a fresh scan sends the input.
-        const started = rescanOf
-          ? await startRescan(rescanOf)
-          : await startScan(input ?? {});
+        // A rescan with fixes applies every proven fix to the held copy; a
+        // rescan repeats the stored repository; a fresh scan sends the input.
+        const started = rescanFixesOf
+          ? await startRescanWithFixes(rescanFixesOf)
+          : rescanOf
+            ? await startRescan(rescanOf)
+            : await startScan(input ?? {});
         if (cancelled) return;
         setJob(started);
         timer = window.setTimeout(() => void poll(started.job_id), POLL_INTERVAL_MS);
@@ -178,7 +185,7 @@ export function ProgressScreen({
       cancelled = true;
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [input, rescanOf, onDone, onLoggedOut]);
+  }, [input, rescanOf, rescanFixesOf, onDone, onLoggedOut]);
 
   if (error) {
     return (
@@ -222,9 +229,11 @@ export function ProgressScreen({
             <Heading level={1}>Scanning</Heading>
             <p className="ss-body-2" role="status" aria-live="polite">
               {job
-                ? rescanOf
-                  ? "ShipSafe is scanning the same repository again. Nothing is installed or run."
-                  : "ShipSafe is checking the code. Nothing is installed or run."
+                ? rescanFixesOf
+                  ? "ShipSafe is scanning the code again with your proven fixes applied. Nothing is installed or run."
+                  : rescanOf
+                    ? "ShipSafe is scanning the same repository again. Nothing is installed or run."
+                    : "ShipSafe is checking the code. Nothing is installed or run."
                 : "Starting the scan…"}
             </p>
           </div>

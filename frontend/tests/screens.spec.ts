@@ -460,9 +460,9 @@ test.describe("ShipSafe screens", () => {
       "",
     ].join("\n");
 
-    // The first poll answers while the agent is still running, so the steps
-    // have to appear before the result does.
-    let polls = 0;
+    // The job stays running until this test says otherwise, so the running
+    // state can be checked at any speed without racing the mock.
+    let release = false;
     await page.route("**/api/findings/*/agent", (route) =>
       route.fulfill({
         status: 202,
@@ -479,47 +479,51 @@ test.describe("ShipSafe screens", () => {
         }),
       }),
     );
-    await page.route("**/api/agent/job-1", (route) => {
-      polls += 1;
-      return route.fulfill({
+    await page.route("**/api/agent/job-1", (route) =>
+      route.fulfill({
         status: 200,
         contentType: "application/json",
         body: JSON.stringify({
           job_id: "job-1",
-          status: polls > 1 ? "done" : "running",
+          status: release ? "done" : "running",
           steps: [
             { tool: "read_file", status: "ok", detail: "Read app/report.py with secrets masked." },
             { tool: "propose_edit", status: "ok", detail: "Attempt 1: proposed an edit." },
             { tool: "run_scan", status: "ok", detail: "The finding is gone and nothing new appeared." },
           ],
-          result:
-            polls > 1
-              ? {
-                  status: "passed_rescan",
-                  source: "ai",
-                  label: "Passed rescan - review and test before using",
-                  file: "app/report.py",
-                  notes: ["Attempt 1: It removes the shell."],
-                  fix_id: "abc123",
-                  diff,
-                  patch_url: "/api/fixes/abc123/patch",
-                  zip_url: "/api/fixes/abc123/zip",
-                }
-              : null,
+          result: release
+            ? {
+                status: "passed_rescan",
+                source: "ai",
+                label: "Passed rescan - review and test before using",
+                file: "app/report.py",
+                notes: ["Attempt 1: It removes the shell."],
+                fix_id: "abc123",
+                diff,
+                patch_url: "/api/fixes/abc123/patch",
+                zip_url: "/api/fixes/abc123/zip",
+              }
+            : null,
           detail: "",
         }),
-      });
-    });
+      }),
+    );
 
     await scanAndOpenReport(page, riskyZip());
     await page.getByRole("button", { name: "Fix with AI" }).first().click();
 
-    // One status while the job runs. The agent's own steps are not listed, so
-    // the same refusal is never shown three times.
-    await expect(page.getByRole("list", { name: "Fix agent steps" })).toHaveCount(0);
+    // While it runs, the card lists the phases the server has really reported,
+    // one line per phase. A refused attempt is folded into its phase, so the
+    // same refusal is never shown three times.
+    const phases = page.getByRole("list", { name: "Fix agent steps" });
+    await expect(phases).toBeVisible();
+    await expect(phases.getByText("Reading the file from ShipSafe's copy")).toBeVisible();
+    await expect(phases.getByText("Writing a change")).toBeVisible();
+    await expect(phases.getByText("Checking the change with ShipSafe's scanners")).toBeVisible();
     await expect(page.getByRole("status").first()).toContainText(
-      /Working on ShipSafe's copy|Checking the change/,
+      /Working on ShipSafe's copy|Reading the file|Writing a change|Checking the change/,
     );
+    release = true;
     await expect(
       page.getByText("Passed rescan - review and test before using").first(),
     ).toBeVisible();
@@ -733,6 +737,112 @@ test.describe("ShipSafe screens", () => {
         /with 1 fixed file: app\/report\.py\. Only fixes that passed their own rescan are in it\./,
       ),
     ).toBeVisible();
+  });
+
+
+  test("The report offers to scan again with the proven fixes, and says what it will do", async ({
+    page,
+  }) => {
+    await page.route("**/api/scans/*/rescan-fixes", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          scan_id: "scan-1",
+          available: true,
+          fixed_files: ["app/report.py", "app/calc.py"],
+          reason: "",
+        }),
+      }),
+    );
+
+    await scanAndOpenReport(page, riskyZip());
+
+    await expect(
+      page.getByRole("button", { name: "Scan again with my fixes" }),
+    ).toBeVisible();
+    await expect(
+      page.getByText(/with 2 proven fixes applied: app\/report\.py, app\/calc\.py/),
+    ).toBeVisible();
+    expect(await hasHorizontalOverflow(page)).toBe(false);
+  });
+
+  test("The report says why it cannot scan again when ShipSafe holds no copy", async ({
+    page,
+  }) => {
+    await page.route("**/api/scans/*/rescan-fixes", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          scan_id: "scan-1",
+          available: false,
+          fixed_files: [],
+          reason:
+            "ShipSafe no longer holds a copy of this code, so it cannot scan it again with your fixes applied.",
+        }),
+      }),
+    );
+
+    await scanAndOpenReport(page, riskyZip());
+
+    await expect(
+      page.getByRole("button", { name: "Scan again with my fixes" }),
+    ).toHaveCount(0);
+    await expect(page.getByText(/no longer holds a copy of this code/)).toBeVisible();
+  });
+
+  test("A rescanned report shows what improved since the first scan", async ({ page }) => {
+    await page.route("**/api/scans/*/compare/*", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          old_scan_id: "scan-1",
+          new_scan_id: "scan-2",
+          old_verdict: "Do not ship",
+          new_verdict: "No known issues found",
+          fixed: [
+            {
+              fingerprint: "abc",
+              scanner: "secrets",
+              rule: "hardcoded-secret",
+              severity: "high",
+              file: "app/config.py",
+              line: 3,
+            },
+          ],
+          remaining: [],
+          new: [],
+          not_confirmed_fixed: [],
+          counts: { fixed: 1, remaining: 0, new: 0, not_confirmed_fixed: 0 },
+          notes: [],
+        }),
+      }),
+    );
+    await page.route("**/api/scans/*", async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      return route.fulfill({
+        response,
+        body: JSON.stringify({ ...body, id: "scan-2", parent_scan_id: "scan-1" }),
+      });
+    });
+
+    await scanAndOpenReport(page, riskyZip());
+
+    await expect(
+      page.getByRole("heading", { name: "Since your first scan" }),
+    ).toBeVisible();
+    await expect(
+      page.getByText("Your project improved: 1 finding fixed since your first scan."),
+    ).toBeVisible();
+    await expect(page.getByRole("list", { name: "Fixed since the first scan" })).toBeVisible();
+    // A report that is itself the result of a rescan has nothing further to apply.
+    await expect(
+      page.getByRole("button", { name: "Scan again with my fixes" }),
+    ).toHaveCount(0);
+    expect(await hasHorizontalOverflow(page)).toBe(false);
   });
 
   test("Copy prompt puts the prompt on the clipboard", async ({ page, context, browserName }) => {
