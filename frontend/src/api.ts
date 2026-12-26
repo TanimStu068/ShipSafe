@@ -173,7 +173,12 @@ export type FixResult = {
   status: "passed_rescan" | "rejected";
   /** "rule" for a dependency upgrade, "ai" for a code finding. */
   source: "rule" | "ai" | "";
-  /** Always "Passed rescan - review and test before using" when a patch exists. */
+  /**
+   * The wording for a patch that exists. A patch written by ShipSafe's own
+   * rule reads "Passed rescan - review and test before using"; a patch written
+   * by the AI agent reads "No longer detected - not tested by running",
+   * because nothing ever ran the changed code.
+   */
   label: string;
   reason?: string;
   file: string;

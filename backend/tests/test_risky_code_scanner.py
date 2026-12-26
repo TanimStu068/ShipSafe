@@ -330,6 +330,58 @@ def test_a_key_written_in_the_source_is_masked() -> None:
 
 
 @needs_semgrep
+def test_a_constant_that_only_names_an_environment_variable_is_not_a_secret() -> None:
+    """``AI_API_KEY_ENV = "AI_API_KEY"`` holds a variable's name, not a key.
+
+    ShipSafe's own ``backend/app/config.py`` was reported twice for this. The
+    value is the name the process looks up, so there is nothing to move to the
+    environment and nothing to rotate.
+    """
+    source = (
+        'AI_API_KEY_ENV = "AI_API_KEY"\n'
+        'GEMINI_API_KEY_ENV = "GEMINI_API_KEY"\n'
+        'AI_MODEL_ENV: str = "AI_MODEL"\n'
+        "TOKEN_ENV = 'GITHUB_TOKEN'\n"
+    )
+    outcome = _scan([("app/config.py", source)])
+    assert _rules(outcome.findings, "python-hardcoded-signing-secret") == []
+
+
+@needs_semgrep
+def test_a_real_value_in_a_constant_named_env_is_still_reported() -> None:
+    """The exclusion is about the shape of the value, never about the name alone."""
+    source = (
+        'API_KEY_ENV = "hunter2hunter2"\n'
+        'SECRET_ENV = "s3cr3t-value-not-a-name"\n'
+        'AWS_KEY_ENV = "AKIAZXCVBNMASDFGHJKL"\n'
+    )
+    outcome = _scan([("app/config.py", source)])
+    findings = _rules(outcome.findings, "python-hardcoded-signing-secret")
+    assert [item.line for item in findings] == [1, 2]
+    # The weak values are still masked in what the scanner returns.
+    assert WEAK_KEY not in " ".join(item.masked_snippet for item in findings)
+
+
+@needs_semgrep
+def test_a_real_signing_secret_is_still_reported_next_to_an_env_name() -> None:
+    outcome = _scan(
+        [
+            (
+                "app/config.py",
+                'AI_API_KEY_ENV = "AI_API_KEY"\n'
+                f'SIGNING_KEY = "{WEAK_KEY}"\n'
+                f'JWT_SECRET: str = "{FAKE_KEY}"\n',
+            )
+        ]
+    )
+    findings = _rules(outcome.findings, "python-hardcoded-signing-secret")
+    assert [item.line for item in findings] == [2, 3]
+    rendered = " ".join(item.masked_snippet for item in findings)
+    assert WEAK_KEY not in rendered
+    assert FAKE_KEY not in rendered
+
+
+@needs_semgrep
 def test_a_fingerprint_survives_the_line_moving() -> None:
     before = _scan([("app.py", "import os\nos.system('ls')\n")])
     after = _scan(

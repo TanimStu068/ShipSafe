@@ -11,6 +11,8 @@ import json
 import sqlite3
 from pathlib import Path
 
+import pytest
+
 from app.db import ScanStore
 from app.models import (
     Finding,
@@ -165,3 +167,59 @@ def test_upgrading_twice_is_harmless(tmp_path: Path) -> None:
 
     assert record is not None
     assert len(record["findings"]) == 1
+
+
+def test_a_bound_parameter_inside_a_pragma_statement_is_rejected_by_sqlite(
+    tmp_path: Path,
+) -> None:
+    """The statement form of ``PRAGMA table_info`` cannot take a placeholder.
+
+    An AI fix once rewrote ``PRAGMA table_info({table})`` as
+    ``PRAGMA table_info(?)``. It parses, so nothing but running it could have
+    shown it was wrong - and SQLite refuses it.
+    """
+    connection = sqlite3.connect(tmp_path / "probe.db")
+    try:
+        connection.execute("CREATE TABLE findings (id TEXT)")
+        with pytest.raises(sqlite3.OperationalError):
+            connection.execute("PRAGMA table_info(?)", ("findings",)).fetchall()
+    finally:
+        connection.close()
+
+
+def test_the_table_valued_pragma_form_takes_a_bound_parameter(tmp_path: Path) -> None:
+    """The form ``db.py`` now uses really answers, against a real SQLite file."""
+    connection = sqlite3.connect(tmp_path / "probe.db")
+    try:
+        connection.execute("CREATE TABLE findings (id TEXT, subject TEXT)")
+        rows = connection.execute(
+            "SELECT name FROM pragma_table_info(?)", ("findings",)
+        ).fetchall()
+    finally:
+        connection.close()
+
+    assert [row[0] for row in rows] == ["id", "subject"]
+
+
+def test_the_upgrade_reads_its_columns_with_the_form_that_works() -> None:
+    """ShipSafe's own store must not hold the statement form with a placeholder."""
+    text = (Path(__file__).resolve().parents[1] / "app" / "db.py").read_text(
+        encoding="utf-8"
+    )
+    assert "PRAGMA table_info(?)" not in text
+    assert "SELECT name FROM pragma_table_info(?)" in text
+
+
+def test_a_table_name_is_bound_and_never_interpolated(tmp_path: Path) -> None:
+    """A table name that looks like SQL is data, not code."""
+    path = tmp_path / "weird.db"
+    connection = sqlite3.connect(path)
+    try:
+        connection.execute('CREATE TABLE "weird name; DROP TABLE scans" (id TEXT)')
+        rows = connection.execute(
+            "SELECT name FROM pragma_table_info(?)", ("weird name; DROP TABLE scans",)
+        ).fetchall()
+    finally:
+        connection.close()
+
+    assert [row[0] for row in rows] == ["id"]

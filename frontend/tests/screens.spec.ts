@@ -1,6 +1,8 @@
 import { expect, test } from "@playwright/test";
 import {
   cleanZip,
+  envNameWithSecretZip,
+  envNameZip,
   hasHorizontalOverflow,
   hasPassword,
   injectionZip,
@@ -9,6 +11,7 @@ import {
   manyFindingsZip,
   mixedZip,
   partialSecretZip,
+  pragmaZip,
   riskyZip,
   signingSecretZip,
   unparseableZip,
@@ -499,7 +502,7 @@ test.describe("ShipSafe screens", () => {
             ? {
                 status: "passed_rescan",
                 source: "ai",
-                label: "Passed rescan - review and test before using",
+                label: "No longer detected - not tested by running",
                 file: "app/report.py",
                 notes: ["Attempt 1: It removes the shell."],
                 fix_id: "abc123",
@@ -528,9 +531,12 @@ test.describe("ShipSafe screens", () => {
       /Working on ShipSafe's copy|Reading the file|Writing a change|Checking the change/,
     );
     release = true;
+    // An AI-written change is never described as tested by running: the rescan
+    // only proves the finding is gone.
     await expect(
-      page.getByText("Passed rescan - review and test before using").first(),
+      page.getByText("No longer detected - not tested by running").first(),
     ).toBeVisible();
+    await expect(page.getByText("Passed rescan - review and test before using")).toHaveCount(0);
     await expect(page.locator("pre code", { hasText: 'check_output(["tar"' }).first()).toBeVisible();
     await expect(page.getByRole("link", { name: "Download patch" }).first()).toBeVisible();
     await expect(page.getByRole("link", { name: "Download fixed ZIP" }).first()).toBeVisible();
@@ -653,7 +659,7 @@ test.describe("ShipSafe screens", () => {
             ? {
                 status: "passed_rescan",
                 source: "ai",
-                label: "Passed rescan - review and test before using",
+                label: "No longer detected - not tested by running",
                 file: "app/report.py",
                 notes: ["Attempt 1: It removes the shell."],
                 fix_id: "abc123",
@@ -683,7 +689,7 @@ test.describe("ShipSafe screens", () => {
 
     // The result arrives, which re-renders the report above the list.
     await expect(
-      page.getByText("Passed rescan - review and test before using").first(),
+      page.getByText("No longer detected - not tested by running").first(),
     ).toBeVisible();
 
     // The reader is still on the page they were reading.
@@ -697,6 +703,78 @@ test.describe("ShipSafe screens", () => {
     expect(cards).toBeGreaterThan(0);
     await expect(page.getByRole("button", { name: "Fix with AI" })).toHaveCount(cards);
     expect(await hasHorizontalOverflow(page)).toBe(false);
+  });
+
+  test("A constant that only names an environment variable is not a finding", async ({
+    page,
+  }) => {
+    // AI_API_KEY_ENV = "AI_API_KEY" holds the NAME of a variable. ShipSafe's
+    // own backend/app/config.py was reported twice for exactly this.
+    await scanAndOpenReport(page, envNameZip());
+
+    await expect(page.getByText("No known issues found").first()).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Fix these first" })).toHaveCount(0);
+    const body = await page.locator("body").innerText();
+    expect(body).not.toContain("python-hardcoded-signing-secret");
+  });
+
+  test("A real value in a constant named _ENV is still a finding", async ({ page }) => {
+    await scanAndOpenReport(page, envNameWithSecretZip());
+
+    await expect(page.getByText("python-hardcoded-signing-secret").first()).toBeVisible();
+    const body = await page.locator("body").innerText();
+    // The weak values are masked, so they never reach the screen.
+    expect(body).not.toContain("hunter2hunter2");
+    expect(body).not.toContain("s3cr3t-value-not-a-name");
+  });
+
+  test("A PRAGMA placeholder edit is refused and shown as not tested by running", async ({
+    page,
+  }) => {
+    // SQLite rejects a bound parameter inside a PRAGMA statement, so an edit
+    // that adds one is refused before any rescan.
+    await page.route("**/api/findings/*/agent", (route) =>
+      route.fulfill({
+        status: 202,
+        contentType: "application/json",
+        body: JSON.stringify({
+          job_id: "job-pragma",
+          status: "done",
+          steps: [
+            {
+              tool: "read_file",
+              status: "ok",
+              detail: "Read app/db.py from ShipSafe's copy, with secrets masked.",
+            },
+            {
+              tool: "propose_edit",
+              status: "rejected",
+              detail:
+                "Attempt 1: The model's edit put a ? placeholder inside a PRAGMA statement. SQLite rejects a bound parameter there, so the edit was not used.",
+            },
+          ],
+          result: {
+            status: "rejected",
+            source: "ai",
+            label: "",
+            reason:
+              "The model's edit put a ? placeholder inside a PRAGMA statement. SQLite rejects a bound parameter there, so the edit was not used.",
+            file: "app/db.py",
+            notes: [],
+          },
+          detail: "",
+        }),
+      }),
+    );
+
+    await scanAndOpenReport(page, pragmaZip());
+    await page.getByRole("button", { name: "Fix with AI" }).first().click();
+
+    await expect(page.getByText("No patch was offered.").first()).toBeVisible();
+    await expect(page.getByText(/placeholder inside a PRAGMA statement/).first()).toBeVisible();
+    // Nothing is offered that could only fail at run time.
+    await expect(page.getByRole("link", { name: "Download patch" })).toHaveCount(0);
+    await expect(page.getByText("No longer detected - not tested by running")).toHaveCount(0);
   });
 
   test("A signing secret a rule cannot recognise is still fixed by rule", async ({
@@ -850,7 +928,7 @@ test.describe("ShipSafe screens", () => {
           result: {
             status: "passed_rescan",
             source: "ai",
-            label: "Passed rescan - review and test before using",
+            label: "No longer detected - not tested by running",
             file: "app/report.py",
             notes: ["Attempt 1: It removes the shell."],
             fix_id: "abc123",

@@ -142,3 +142,48 @@ export function manyFindingsZip(count: number = 25): Buffer {
   }
   return zipBuffer({ "app/report.py": lines.join("\n") });
 }
+
+/**
+ * A ZIP whose constants only hold the NAME of an environment variable. They
+ * look like signing secrets to a careless rule, but there is nothing to move
+ * and nothing to rotate, so the scan must stay clean.
+ */
+export function envNameZip(): Buffer {
+  return zipBuffer({
+    "app/config.py": [
+      'AI_API_KEY_ENV = "AI_API_KEY"',
+      'GEMINI_API_KEY_ENV = "GEMINI_API_KEY"',
+      'AI_MODEL_ENV: str = "AI_MODEL"',
+      "TOKEN_ENV = 'GITHUB_TOKEN'",
+      "",
+    ].join("\n"),
+  });
+}
+
+/** A ZIP whose constants end in _ENV but hold a real value, so they are reported. */
+export function envNameWithSecretZip(): Buffer {
+  return zipBuffer({
+    "app/config.py": [
+      'API_KEY_ENV = "hunter2hunter2"',
+      'SECRET_ENV = "s3cr3t-value-not-a-name"',
+      "",
+    ].join("\n"),
+  });
+}
+
+/**
+ * A ZIP whose only finding is a table name interpolated into a PRAGMA
+ * statement, exactly the shape the fix agent once rewrote wrongly.
+ */
+export function pragmaZip(): Buffer {
+  return zipBuffer({
+    "app/db.py": [
+      "import sqlite3",
+      "",
+      "",
+      "def columns(connection, table):",
+      '    return [row["name"] for row in connection.execute(f"PRAGMA table_info({table})")]',
+      "",
+    ].join("\n"),
+  });
+}

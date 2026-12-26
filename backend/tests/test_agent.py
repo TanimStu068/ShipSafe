@@ -40,7 +40,8 @@ from app.agent import (
 )
 from app.config import AiSettings
 from app.fetch import SourceFile, SourceTree
-from app.fixes import PASSED_LABEL, STATUS_PASSED, STATUS_REJECTED, FixStore
+from app.agent import NOT_TESTED_LABEL
+from app.fixes import STATUS_PASSED, STATUS_REJECTED, FixStore
 from app.models import ScannerName
 from conftest import TEST_PASSWORD
 
@@ -238,6 +239,80 @@ def test_an_edit_that_claims_the_code_is_safe_is_rejected() -> None:
     assert "claim ShipSafe does not make" in str(raised.value)
 
 
+def test_an_edit_that_puts_a_placeholder_in_a_pragma_is_rejected() -> None:
+    """SQLite rejects a bound parameter inside a PRAGMA statement.
+
+    The agent once proposed ``PRAGMA table_info(?)`` for ``backend/app/db.py``.
+    It parses, and the rescan stops reporting the finding, so nothing else in
+    ShipSafe could have caught it - the statement only fails when it runs.
+    """
+    text = (
+        "def columns(connection, table):\n"
+        '    return [row["name"] for row in connection.execute(f"PRAGMA table_info({table})")]\n'
+    )
+    with pytest.raises(AgentUnavailable) as raised:
+        apply_edit_tool(
+            text,
+            "app/db.py",
+            edit(
+                start=2,
+                end=2,
+                replacement=['    return [row["name"] for row in connection.execute("PRAGMA table_info(?)", (table,))]'],
+                path="app/db.py",
+            ),
+        )
+    assert "PRAGMA" in str(raised.value)
+    assert "placeholder" in str(raised.value)
+
+
+def test_the_table_valued_pragma_form_is_not_rejected() -> None:
+    """``SELECT name FROM pragma_table_info(?)`` is the form that really works."""
+    text = (
+        "def columns(connection, table):\n"
+        '    return [row["name"] for row in connection.execute(f"PRAGMA table_info({table})")]\n'
+    )
+    new_text, span = apply_edit_tool(
+        text,
+        "app/db.py",
+        edit(
+            start=2,
+            end=2,
+            replacement=[
+                '    return [row["name"] for row in connection.execute("SELECT name FROM pragma_table_info(?)", (table,))]'
+            ],
+            path="app/db.py",
+        ),
+    )
+    assert "pragma_table_info(?)" in new_text
+    assert span == (2, 2)
+
+
+def test_the_rejected_pragma_edit_never_reaches_the_rescan() -> None:
+    """The refusal happens in the tool, so no patch is ever offered for it."""
+    text = (
+        "def columns(connection, table):\n"
+        '    return [row["name"] for row in connection.execute(f"PRAGMA table_info({table})")]\n'
+    )
+    record = finding(rule="python-sql-string-building", file="app/db.py", line=2)
+    model = ScriptedModel(
+        [
+            edit(
+                start=2,
+                end=2,
+                replacement=[
+                    '    return [row["name"] for row in connection.execute("PRAGMA table_info(?)", (table,))]'
+                ],
+                path="app/db.py",
+            )
+        ]
+    )
+    result, steps = run(model, tree_with({"app/db.py": text}), record)
+    assert result.status == STATUS_REJECTED
+    assert result.diff == ""
+    assert "PRAGMA" in result.reason
+    assert any(tool == "propose_edit" and state == "rejected" for tool, state, _ in steps)
+
+
 # --- the loop is bounded ---------------------------------------------------
 
 
@@ -245,10 +320,18 @@ def test_a_fix_that_passes_its_rescan_is_offered() -> None:
     model = ScriptedModel([edit()])
     result, steps = run(model)
     assert result.status == STATUS_PASSED
-    assert result.label == PASSED_LABEL
+    assert result.label == NOT_TESTED_LABEL
     assert "-    return subprocess.check_output" in result.diff
     assert "+" + FIXED_LINE in result.diff
     assert any(tool == "run_scan" and state == "ok" for tool, state, _ in steps)
+
+
+def test_an_ai_fix_is_never_labelled_as_tested_by_running() -> None:
+    """The rescan proves the finding is gone. Nothing ever ran the code."""
+    result, _ = run(ScriptedModel([edit()]))
+    assert result.label == "No longer detected - not tested by running"
+    assert result.label == NOT_TESTED_LABEL
+    assert "passed rescan" not in result.label.lower()
 
 
 def test_each_step_is_reported_as_it_happens() -> None:
@@ -718,7 +801,7 @@ def test_the_endpoint_runs_the_agent_and_reports_every_step(
     body = _wait_for_job(client, job_id)
     assert body["status"] == "done"
     assert body["result"]["status"] == STATUS_PASSED
-    assert body["result"]["label"] == PASSED_LABEL
+    assert body["result"]["label"] == NOT_TESTED_LABEL
     tools = [step["tool"] for step in body["steps"]]
     assert "read_file" in tools and "propose_edit" in tools and "run_scan" in tools
     assert body["result"]["patch_url"].startswith("/api/fixes/")

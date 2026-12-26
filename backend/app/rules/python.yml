@@ -113,6 +113,11 @@ rules:
       - pattern-not: '$NAME = "changeme"'
       - pattern-not: '$NAME = "change-me"'
       - pattern-not: '$NAME = "your-secret-here"'
+      # A constant whose name ends in _ENV and whose value is written the way
+      # an environment variable name is written holds the NAME of a variable,
+      # not a secret. A real value never looks like an upper-case name with an
+      # underscore in it, so it is still reported.
+      - pattern-not-regex: '^\s*[A-Za-z_][A-Za-z0-9_]*_ENV\s*(?::\s*str\s*)?=\s*["\x27][A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+["\x27]\s*$'
     metadata:
       shipsafe-severity: high
 

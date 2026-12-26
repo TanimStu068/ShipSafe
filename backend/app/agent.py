@@ -126,6 +126,16 @@ BANNED_ANSWER = re.compile(
     r"\b(?:is\s+safe|is\s+secure|fully\s+secure|malware)\b", re.IGNORECASE
 )
 
+# A patch that puts a ? placeholder inside a PRAGMA statement cannot run: SQLite
+# rejects a bound parameter there, so the statement fails at execution time. A
+# rescan cannot catch that, because it only reads the file. Such a patch is
+# refused rather than offered.
+PRAGMA_PLACEHOLDER = re.compile(r"(?i)\bPRAGMA\b[^\"'\n]*\?")
+
+# What an AI-written change is called once the rescan no longer reports the
+# finding. The rescan proves the finding is gone; nothing ever ran the code.
+NOT_TESTED_LABEL = "No longer detected - not tested by running"
+
 SUPPRESSION_COMMENT = re.compile(
     r"(?i)(?:#\s*nosemgrep|//\s*nosemgrep|/\*\s*nosemgrep|#\s*noqa|//\s*noqa"
     r"|eslint-disable|@ts-ignore|@ts-expect-error|shipsafe:\s*ignore"
@@ -468,6 +478,11 @@ def apply_edit_tool(
         )
     if "[REDACTED]" in joined:
         raise AgentUnavailable("The model's edit contained a masked value, so it was not used.")
+    if PRAGMA_PLACEHOLDER.search(joined):
+        raise AgentUnavailable(
+            "The model's edit put a ? placeholder inside a PRAGMA statement. SQLite "
+            "rejects a bound parameter there, so the edit was not used."
+        )
     if BANNED_ANSWER.search(joined + "\n" + str(answer.get("why", ""))):
         raise AgentUnavailable(
             "The model's answer made a claim ShipSafe does not make, so it was not used."
@@ -782,7 +797,7 @@ def run_agent(
         return FixResult(
             status="passed_rescan",
             source=source,
-            label=PASSED_LABEL,
+            label=NOT_TESTED_LABEL,
             diff=diff,
             fix_id=fix_id,
             file=path,
@@ -924,6 +939,8 @@ __all__ = [
     "AgentUnavailable",
     "MAX_ATTEMPTS",
     "MAX_TOOL_CALLS",
+    "NOT_TESTED_LABEL",
+    "PRAGMA_PLACEHOLDER",
     "OpenAiAgentModel",
     "ScanFixStore",
     "StructuredAgentModel",

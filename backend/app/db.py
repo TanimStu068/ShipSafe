@@ -85,11 +85,19 @@ class ScanStore:
             self._connection.commit()
 
     def _add_missing_columns(self) -> None:
-        """Add a column an older database file does not have yet."""
+        """Add a column an older database file does not have yet.
+
+        The table name is bound as a parameter to ``pragma_table_info``, the
+        table-valued form of ``PRAGMA table_info``. SQLite rejects a bound
+        parameter inside a PRAGMA statement itself, so the statement form
+        cannot be used with a placeholder.
+        """
         for table, column, definition in ADDED_COLUMNS:
             existing = {
                 row["name"]
-                for row in self._connection.execute(f"PRAGMA table_info({table})")
+                for row in self._connection.execute(
+                    "SELECT name FROM pragma_table_info(?)", (table,)
+                )
             }
             if column not in existing:
                 self._connection.execute(

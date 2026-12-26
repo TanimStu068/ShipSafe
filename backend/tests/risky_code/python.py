@@ -134,6 +134,22 @@ def signing():
     SIGNING_KEY = "your-secret-here"
     # ok: python-hardcoded-signing-secret
     TABLE_NAME = "orders"
+    # A constant whose name ends in _ENV and whose value is written the way an
+    # environment variable name is written holds the NAME of a variable, not a
+    # secret, so the rule must not report it.
+    # ok: python-hardcoded-signing-secret
+    AI_API_KEY_ENV = "AI_API_KEY"
+    # ok: python-hardcoded-signing-secret
+    GEMINI_API_KEY_ENV = "GEMINI_API_KEY"
+    # ok: python-hardcoded-signing-secret
+    AI_MODEL_ENV: str = "AI_MODEL"
+    # ok: python-hardcoded-signing-secret
+    TOKEN_ENV = 'GITHUB_TOKEN'
+    # A real value in a constant that ends in _ENV is still a real value.
+    # ruleid: python-hardcoded-signing-secret
+    API_KEY_ENV = "hunter2hunter2"
+    # ruleid: python-hardcoded-signing-secret
+    SECRET_ENV = "s3cr3t-value-not-a-name"
 
 
 def html(name):
