@@ -43,7 +43,7 @@ from .gemini import DEFAULT_TIMEOUT_MS, GeminiModel, GeminiUnavailable, Structur
 from .stories import RuleStory, rule_story
 from .masking import REDACTED, redact
 from .models import Finding
-from .scanners.secrets import secret_values_in_line
+from .scanners.secrets import secret_values_in_text
 
 logger = logging.getLogger("shipsafe.ai")
 
@@ -179,7 +179,7 @@ def mask_for_request(masked_snippet: str) -> str:
     covers a value that reached storage another way, for example a secret the
     secrets scanner does not recognise.
     """
-    return redact(masked_snippet, secret_values_in_line(masked_snippet))
+    return redact(masked_snippet, secret_values_in_text(masked_snippet))
 
 
 def build_user_prompt(finding: Finding, language: str) -> str:
@@ -346,9 +346,9 @@ def _accepted_explanation(
     # The answer is untrusted text, so it is masked again before it is shown.
     # The story is ShipSafe's own fixed text and does not come from the model.
     return Explanation(
-        title=redact(title, secret_values_in_line(title)),
-        why=redact(why, secret_values_in_line(why)),
-        fix=redact(fix, secret_values_in_line(fix)),
+        title=redact(title, secret_values_in_text(title)),
+        why=redact(why, secret_values_in_text(why)),
+        fix=redact(fix, secret_values_in_text(fix)),
         source=SOURCE_AI,
         language=language,
         story=rule_story(finding.rule, language),

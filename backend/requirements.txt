@@ -12,3 +12,7 @@ google-genai==2.8.0
 # Test-only dependencies
 pytest==8.3.4
 httpx==0.28.1
+
+# Test-only: the tests generate throwaway private keys while they run instead
+# of committing one. Scanning never imports it.
+cryptography==51.0.1

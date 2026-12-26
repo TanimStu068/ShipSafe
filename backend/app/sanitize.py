@@ -16,6 +16,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from .masking import redact
+from .scanners.private_keys import key_secrets
 from .scanners.secrets import secret_candidates_in_line
 
 
@@ -23,6 +24,8 @@ def secret_values(files: Iterable[tuple[str, str]]) -> set[str]:
     """Every value ShipSafe's secrets rules recognise in ``(path, text)`` pairs."""
     values: set[str] = set()
     for path, text in files:
+        # A private key block spans lines, so it is read from the whole text.
+        values.update(key_secrets(text))
         for line in text.splitlines():
             for candidate in secret_candidates_in_line(line, path):
                 if candidate.secret:

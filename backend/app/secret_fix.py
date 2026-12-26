@@ -45,6 +45,7 @@ from typing import Any
 from .masking import REDACTED
 from .models import ScannerName
 from .paths import EXAMPLE, classify_path
+from .scanners.private_keys import KEY_RULES
 from .scanners.risky_code import SECRET_BEARING_RULES
 from .scanners.secrets import EXAMPLE_PLACEHOLDER_RULE, secret_values_in_line
 
@@ -94,6 +95,15 @@ def is_placeholder_finding(finding: dict[str, Any]) -> bool:
     should rewrite it and no button should be offered for it.
     """
     return str(finding.get("rule", "")) == EXAMPLE_PLACEHOLDER_RULE
+
+
+def is_key_finding(finding: dict[str, Any]) -> bool:
+    """True when this finding is about a private key block.
+
+    A key block is never rewritten by a rule and never shown to a model,
+    whether it is a real key or only a placeholder.
+    """
+    return str(finding.get("rule", "")) in KEY_RULES
 
 
 def is_secret_finding(finding: dict[str, Any]) -> bool:
@@ -214,6 +224,11 @@ def plan_secret_fix(finding: dict[str, Any], text: str) -> tuple[str, str, str]:
     line_number = int(finding.get("line", 0) or 0)
     if not is_secret_finding(finding):
         raise SecretFixUnavailable("This finding is not a secret finding.")
+    if is_key_finding(finding):
+        raise SecretFixUnavailable(
+            "A private key block is never rewritten by ShipSafe. Remove the key "
+            "from the file and rotate it where it came from."
+        )
     if is_placeholder_finding(finding):
         raise SecretFixUnavailable(
             "This value is only a placeholder in an example file, so there is "
@@ -335,6 +350,23 @@ def secret_fix_option(finding: dict[str, Any], text: str | None) -> SecretFixOpt
     example = _is_example_file(path)
     if not is_secret_finding(finding):
         return SecretFixOption(fixable=True, word=word)
+    if is_key_finding(finding):
+        return SecretFixOption(
+            fixable=False,
+            kind="private-key",
+            reason=(
+                "ShipSafe never rewrites a private key block, so there is no "
+                "button here that could only fail."
+            ),
+            word=word,
+            manual_steps=[
+                ROTATE_NOTICE,
+                f"Remove the key block from {path}.",
+                "Make a new key where the old one came from and keep it outside "
+                "the project, in an environment setting or a secret store.",
+                "Add the key file to .gitignore.",
+            ],
+        )
     if is_placeholder_finding(finding):
         return SecretFixOption(
             fixable=False,
@@ -379,6 +411,7 @@ __all__ = [
     "SecretFixOption",
     "SecretFixUnavailable",
     "is_placeholder_finding",
+    "is_key_finding",
     "is_secret_finding",
     "mask_diff",
     "plan_secret_fix",

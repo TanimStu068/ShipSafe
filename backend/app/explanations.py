@@ -170,6 +170,18 @@ RULE_HELP: dict[str, dict[str, RuleHelp]] = {
             "প্লেসহোল্ডারটি যেমন আছে তেমনই রাখুন, আর আপনার আসল পাসওয়ার্ড সেটিংসের নিজস্ব কপিতে Git-এর বাইরে রাখুন।",
         ),
     },
+    "private-key-placeholder": {
+        "en": RuleHelp(
+            "Possible test placeholder where a private key would go",
+            "This line starts a private key block, but what follows it is too short or too repetitive to be a real key, so it looks like sample data. It is shown rather than hidden because only you can tell whether a real key was cut off here.",
+            "Read the line. If it is sample data, leave it or replace it with an obviously empty example. If any real key material was written here, remove it, rotate that key, and keep the new one outside the repository.",
+        ),
+        "bn": RuleHelp(
+            "প্রাইভেট কী-এর জায়গায় সম্ভবত একটি টেস্ট প্লেসহোল্ডার",
+            "এই লাইনে একটি প্রাইভেট কী ব্লক শুরু হয়েছে, কিন্তু এর পরের অংশটি এত ছোট বা এত একঘেয়ে যে তা আসল কী হতে পারে না, তাই এটি নমুনা ডেটা মনে হয়। এটি লুকানো হয়নি, কারণ এখানে আসল কী কেটে গেছে কি না তা শুধু আপনিই বলতে পারবেন।",
+            "লাইনটি পড়ুন। এটি নমুনা ডেটা হলে যেমন আছে রেখে দিন বা স্পষ্টভাবে খালি একটি উদাহরণ দিন। এখানে আসল কী-এর কোনো অংশ লেখা থাকলে তা সরান, ওই কী পরিবর্তন করুন, এবং নতুন কী রিপোজিটরির বাইরে রাখুন।",
+        ),
+    },
     # --- Packages ----------------------------------------------------------
     "package-not-found": {
         "en": RuleHelp(

@@ -20,6 +20,16 @@ from pathlib import Path
 from ..masking import mask_snippet
 from ..models import Finding, ScannerName, ScannerCoverage, Severity, make_fingerprint
 from ..paths import EXAMPLE, classify_path
+from .private_keys import (
+    KEY_RULES,
+    PRIVATE_KEY_PLACEHOLDER_RULE,
+    PRIVATE_KEY_RULE,
+    KeyBlock,
+    has_key_header,
+    key_blocks,
+    key_secrets,
+    key_secrets_in_line,
+)
 
 MAX_LINE_LENGTH = 4000
 MIN_RANDOM_SECRET_LENGTH = 20
@@ -34,11 +44,6 @@ QUOTED_VALUE = r"[\"']([^\"'\s]{8,200})[\"']"
 BARE_VALUE = r"([^\s#\"']{8,200})"
 
 COMPILED_PATTERNS: tuple[tuple[str, Severity, re.Pattern[str]], ...] = (
-    (
-        "private-key-block",
-        Severity.CRITICAL,
-        re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----"),
-    ),
     (
         "aws-access-key-id",
         Severity.HIGH,
@@ -364,10 +369,27 @@ def secret_values_in_line(line: str, path: str = "") -> list[str]:
     hard-coded signing key that is also risky code - so the values must be
     masked in that scanner's snippet too.
     """
-    return [
-        candidate.secret
-        for candidate in _scan_line(line, _is_env_file(path), _is_example_file(path))
-    ]
+    return _line_secrets(line, path)
+
+
+def secret_values_in_text(text: str, path: str = "") -> list[str]:
+    """Every secret value in a whole file, including key material.
+
+    A key block spans lines, so it cannot be recognised from one line alone.
+    Callers that hold the whole text - a masking pass, a diff, a prompt -
+    use this instead of :func:`secret_values_in_line`.
+    """
+    found = key_secrets(text)
+    is_env_file = _is_env_file(path)
+    is_example = _is_example_file(path)
+    for line in text.splitlines():
+        if len(line) > MAX_LINE_LENGTH:
+            continue
+        found.extend(
+            candidate.secret
+            for candidate in _scan_line(line, is_env_file, is_example)
+        )
+    return found
 
 
 def secret_candidates_in_line(line: str, path: str = "") -> list[SecretCandidate]:
@@ -378,6 +400,27 @@ def secret_candidates_in_line(line: str, path: str = "") -> list[SecretCandidate
     in the code today; the value is compared and then dropped.
     """
     return _scan_line(line, _is_env_file(path), _is_example_file(path))
+
+
+def _line_secrets(line: str, path: str) -> list[str]:
+    """The values on one line that must be masked, key material included."""
+    if has_key_header(line):
+        # Everything after a key header on its own line is key material, so it
+        # is masked rather than examined by the ordinary rules.
+        return key_secrets_in_line(line)
+    return [
+        candidate.secret
+        for candidate in _scan_line(line, _is_env_file(path), _is_example_file(path))
+    ]
+
+
+def _key_line_numbers(blocks: list[KeyBlock]) -> set[int]:
+    """Every line number that belongs to a private key block."""
+    return {
+        number
+        for block in blocks
+        for number in range(block.line_number, block.end_line_number + 1)
+    }
 
 
 def scan_secrets(
@@ -405,13 +448,18 @@ def _scan_file(
         return []
     is_env_file = _is_env_file(path)
     is_example = _is_example_file(path)
-    findings: list[Finding] = []
+    blocks = key_blocks(text)
+    findings: list[Finding] = _key_findings(path, blocks)
+    key_lines = _key_line_numbers(blocks)
     complete = True
     for line_number, line in enumerate(text.splitlines(), start=1):
         if len(line) > MAX_LINE_LENGTH:
             # The line is too long to examine, so this file was not read
             # completely and a finding here cannot be confirmed as fixed.
             complete = False
+            continue
+        if line_number in key_lines:
+            # The key block owns this line; nothing else on it is reported.
             continue
         candidates = _scan_line(line, is_env_file, is_example)
         if not candidates:
@@ -442,6 +490,33 @@ def _scan_file(
             coverage.checked_files.add(path)
         else:
             coverage.unchecked_files.add(path)
+    return findings
+
+
+def _key_findings(path: str, blocks: list[KeyBlock]) -> list[Finding]:
+    """One finding per private key block, with every part of it masked.
+
+    The decision between critical and low is made from the block itself, never
+    from the path, so a real key in a test file is still critical.
+    """
+    findings: list[Finding] = []
+    for block in blocks:
+        findings.append(
+            Finding(
+                scanner=ScannerName.SECRETS,
+                rule=block.rule,
+                severity=block.severity,
+                file=path,
+                line=block.line_number,
+                masked_snippet=mask_snippet(block.line_text, block.secrets),
+                fingerprint=make_fingerprint(
+                    ScannerName.SECRETS,
+                    block.rule,
+                    path,
+                    f"line-{block.line_number}",
+                ),
+            )
+        )
     return findings
 
 

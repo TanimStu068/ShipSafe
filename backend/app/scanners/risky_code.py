@@ -36,7 +36,7 @@ from pathlib import Path
 
 from ..masking import mask_snippet
 from ..models import Finding, ScannerName, ScannerCoverage, Severity, make_fingerprint
-from .secrets import secret_values_in_line
+from .secrets import secret_values_in_text
 
 logger = logging.getLogger("shipsafe.risky_code")
 
@@ -432,12 +432,16 @@ def _original_path(raw: str, originals: dict[str, str]) -> str | None:
 
 
 def _snippet(text: str, line: int, path: str, rule: str) -> str:
-    """The matched source line, trimmed, with any secret value masked."""
+    """The matched source line, trimmed, with any secret value masked.
+
+    The whole text is examined, not just the matched line, because a private
+    key block spans lines and a body line carries no header of its own.
+    """
     lines = text.splitlines()
     if line > len(lines) or line > MAX_SNIPPET_LINES:
         return ""
     source = lines[line - 1]
-    secrets = secret_values_in_line(source, path)
+    secrets = secret_values_in_text(text, path)
     if rule in SECRET_BEARING_RULES:
         secrets = secrets + [
             match.group("value") for match in QUOTED_VALUE.finditer(source)

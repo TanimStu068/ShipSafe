@@ -16,7 +16,7 @@ from typing import Any
 
 from .explanations import rule_help
 from .masking import redact
-from .scanners.secrets import secret_values_in_line
+from .scanners.secrets import secret_values_in_text
 
 SNIPPET_MARKER = " — "
 
@@ -41,7 +41,7 @@ def build_finding_prompt(finding: dict[str, Any]) -> str:
     rule = str(finding.get("rule", ""))
     severity = str(finding.get("severity", ""))
     stored = str(finding.get("masked_snippet", ""))
-    code = redact(snippet_code(stored), secret_values_in_line(stored, path))
+    code = redact(snippet_code(stored), secret_values_in_text(stored, path))
     suggested = rule_help(rule, "en").fix
 
     lines = [

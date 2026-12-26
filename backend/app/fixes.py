@@ -50,12 +50,18 @@ from .ai import ExplainerUnavailable, JsonTransport, UrllibTransport
 from .config import AiSettings, GeminiSettings
 from .fetch import SourceTree
 from .gemini import DEFAULT_TIMEOUT_MS, GeminiModel, GeminiUnavailable, StructuredModel
+from .masking import REDACTED
 from .manifests import NPM, PYPI, parse_manifests
 from .models import ScannerName, Severity, subject_key
 from .registries import NpmRegistry, OsvClient, PyPiRegistry, RegistryUnavailable
 from .scan import run_scanners
 from .scanners.risky_code import QUOTED_VALUE, SECRET_BEARING_RULES
-from .scanners.secrets import EXAMPLE_PLACEHOLDER_RULE, secret_values_in_line
+from .scanners.private_keys import KEY_RULES
+from .scanners.secrets import (
+    EXAMPLE_PLACEHOLDER_RULE,
+    secret_values_in_line,
+    secret_values_in_text,
+)
 from .secret_fix import (
     ROTATE_NOTICE,
     SecretFixUnavailable,
@@ -247,13 +253,13 @@ def _lines(text: str) -> list[str]:
 
 
 def _secrets_in(text: str, path: str) -> list[str]:
-    found: list[str] = []
-    for line in text.splitlines():
-        found.extend(secret_values_in_line(line, path))
-    return found
+    # A private key block spans lines, so the whole text is examined.
+    return secret_values_in_text(text, path)
 
 
 def _line_holds_a_secret(line: str, path: str, rule: str) -> bool:
+    if rule in KEY_RULES:
+        return True
     if secret_values_in_line(line, path):
         return True
     if rule in SECRET_BEARING_RULES:
@@ -546,14 +552,17 @@ def _masked_context(text: str, path: str, rule: str, line_number: int) -> str:
     start = max(1, line_number - MAX_CONTEXT_LINES)
     end = min(len(lines), line_number + MAX_CONTEXT_LINES)
     rendered: list[str] = []
+    # Key material is collected from the whole file, because a body line of a
+    # private key block carries no header of its own.
+    file_secrets = _secrets_in(text, path)
     for number in range(start, end + 1):
         raw = lines[number - 1]
-        secrets = secret_values_in_line(raw, path)
+        secrets = list(file_secrets) + secret_values_in_line(raw, path)
         if rule in SECRET_BEARING_RULES:
             secrets = secrets + [match.group("value") for match in QUOTED_VALUE.finditer(raw)]
         masked = raw
         for secret in sorted({item for item in secrets if item}, key=len, reverse=True):
-            masked = masked.replace(secret, "[REDACTED]")
+            masked = masked.replace(secret, REDACTED)
         marker = ">>> " if number == line_number else "    "
         rendered.append(f"{marker}{number}: {masked}")
     context = "\n".join(rendered)

@@ -17,6 +17,12 @@ from app.models import ScannerName, Severity
 from app.scan import run_scanners
 from app.fetch import SourceFile, SourceTree
 from app.scanners.secrets import looks_random, scan_secrets
+from key_material import (
+    generated_encrypted_key,
+    generated_key,
+    key_body_lines,
+    key_in_one_string,
+)
 
 # Values used only in tests. They are fake and are never valid credentials.
 FAKE_PASSWORD = "pw-" + "Ab3Cd9Ef2Gh8Ij1Kl5Mn7Op4Qr6St8"
@@ -61,10 +67,59 @@ def test_github_token_is_found_by_pattern() -> None:
     assert [item.rule for item in findings] == ["github-token"]
 
 
-def test_private_key_block_is_critical() -> None:
-    findings = scan({"id_rsa": f"{FAKE_PRIVATE_KEY_HEADER}\nMIIEow...\n"})
+def test_a_generated_private_key_block_is_critical() -> None:
+    findings = scan({"id_rsa": generated_key()})
     assert findings[0].rule == "private-key-block"
     assert findings[0].severity is Severity.CRITICAL
+
+
+def test_a_generated_private_key_in_one_string_is_critical() -> None:
+    """The same key written with \\n between its parts is still a real key."""
+    pem = generated_key()
+    findings = scan({"app/config.py": f'KEY = "{key_in_one_string(pem)}"\n'})
+    assert findings[0].rule == "private-key-block"
+    assert findings[0].severity is Severity.CRITICAL
+
+
+def test_a_generated_encrypted_private_key_is_critical() -> None:
+    findings = scan({"id_rsa": generated_encrypted_key()})
+    assert findings[0].rule == "private-key-block"
+    assert findings[0].severity is Severity.CRITICAL
+
+
+def test_a_real_key_in_a_test_file_is_still_critical() -> None:
+    """Test folders are never skipped: a real key there is still a real key."""
+    findings = scan({"backend/tests/test_keys.py": generated_key()})
+    assert findings[0].rule == "private-key-block"
+    assert findings[0].severity is Severity.CRITICAL
+
+
+def test_a_placeholder_key_is_a_low_finding_and_is_not_hidden() -> None:
+    findings = scan({"id_rsa": f"{FAKE_PRIVATE_KEY_HEADER}\nMIIEow...\n"})
+    assert len(findings) == 1
+    assert findings[0].rule == "private-key-placeholder"
+    assert findings[0].severity is Severity.LOW
+
+
+def test_a_key_header_on_its_own_is_a_low_finding() -> None:
+    findings = scan({"id_rsa": f"{FAKE_PRIVATE_KEY_HEADER}\n"})
+    assert [item.rule for item in findings] == ["private-key-placeholder"]
+    assert findings[0].severity is Severity.LOW
+
+
+def test_a_repetitive_body_is_a_placeholder_and_not_a_key() -> None:
+    """A long body made of one repeated character cannot be key material."""
+    body = "A" * 200
+    findings = scan({"id_rsa": f"{FAKE_PRIVATE_KEY_HEADER}\n{body}\n"})
+    assert [item.rule for item in findings] == ["private-key-placeholder"]
+
+
+def test_no_key_material_reaches_a_finding() -> None:
+    pem = generated_key()
+    findings = scan({"id_rsa": pem})
+    snippet = findings[0].masked_snippet
+    for line in key_body_lines(pem):
+        assert line not in snippet
 
 
 def test_basic_auth_url_password_is_found() -> None:

@@ -39,6 +39,7 @@ from .gittree import TreeReadError, read_commit_tree, tree_bytes
 from .guard import GuardError, run_git
 from .masking import mask_snippet
 from .models import Severity
+from .scanners.private_keys import key_blocks
 from .scanners.secrets import MAX_LINE_LENGTH, secret_candidates_in_line
 
 DEFAULT_MAX_COMMITS = 100
@@ -263,7 +264,35 @@ def scan_history(
                 scan.notes.append(note)
 
         for item in tree.files:
+            # A private key block spans lines, so it is read from the whole
+            # file. Its lines are then left out of the ordinary pass below.
+            blocks = key_blocks(item.text)
+            key_lines = {
+                number
+                for block in blocks
+                for number in range(block.line_number, block.end_line_number + 1)
+            }
+            for block in blocks:
+                if block.raw in reported:
+                    continue
+                if any(block.raw in text for text in current):
+                    # Still in the code today; the ordinary scan reports it.
+                    continue
+                reported.add(block.raw)
+                scan.findings.append(
+                    HistoryFinding(
+                        commit=commit,
+                        committed_at=committed_at,
+                        file=item.path,
+                        line=block.line_number,
+                        rule=block.rule,
+                        severity=block.severity.value,
+                        masked_snippet=mask_snippet(block.line_text, block.secrets),
+                    )
+                )
             for line_number, line in enumerate(item.text.splitlines(), start=1):
+                if line_number in key_lines:
+                    continue
                 if len(line) > MAX_LINE_LENGTH:
                     scan.complete = False
                     note = (

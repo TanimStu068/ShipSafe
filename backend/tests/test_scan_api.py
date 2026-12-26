@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 
 from app.config import MAX_UPLOAD_BYTES, TEST_DB_ENV_NAME
 from app.masking import REDACTED
+from key_material import generated_key
 
 FAKE_PASSWORD = "pw-" + "Ab3Cd9Ef2Gh8Ij1Kl5Mn7Op4Qr6St8"
 FAKE_AWS_KEY = "AKIA" + "ABCDEFGHIJKLMNOP"
@@ -209,7 +210,7 @@ def test_missing_semgrep_makes_the_scan_incomplete(
 def test_findings_are_worst_first(logged_in: TestClient) -> None:
     data = zip_bytes(
         {
-            "id_rsa": "-----BEGIN RSA PRIVATE KEY-----\nMIIE...\n",
+            "id_rsa": generated_key(),
             "app.py": f'PASSWORD = "{FAKE_PASSWORD}"\n',
         }
     )

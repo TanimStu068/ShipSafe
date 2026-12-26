@@ -264,6 +264,29 @@ RULE_STORY: dict[str, dict[str, RuleStory]] = {
             "রাখুন এবং সেই কপি প্রজেক্টের বাইরে রাখুন।",
         ),
     },
+    "private-key-placeholder": {
+        "en": RuleStory(
+            "A line starts a private key block, but what follows it is too short "
+            "or too repetitive to be a real key. It looks like sample data "
+            "written to stand in for a key.",
+            "Probably nothing, because no key is there to use. If a real key was "
+            "cut off at this point, whoever reads the project has the start of it, "
+            "and a shortened key can sometimes still be worked on.",
+            "Read the line and decide. Sample data can stay. If any part of a real "
+            "key is here, delete it, make a new key where the old one came from, "
+            "and keep the new key outside the project.",
+        ),
+        "bn": RuleStory(
+            "একটি লাইনে প্রাইভেট কী ব্লক শুরু হয়েছে, কিন্তু এর পরের অংশটি এত ছোট বা "
+            "এত একঘেয়ে যে তা আসল কী হতে পারে না। এটি কী-এর বদলে লেখা নমুনা ডেটা মনে হয়।",
+            "সম্ভবত কিছু না, কারণ ব্যবহারের মতো কোনো কী সেখানে নেই। এখানে আসল কী কেটে "
+            "গিয়ে থাকলে প্রজেক্ট যে পড়ে সে তার শুরুর অংশ পায়, আর ছোট করা কী নিয়ে কখনো "
+            "কখনো কাজ করা যায়।",
+            "লাইনটি পড়ুন এবং সিদ্ধান্ত নিন। নমুনা ডেটা থাকতে পারে। আসল কী-এর কোনো অংশ "
+            "এখানে থাকলে তা মুছে ফেলুন, যেখান থেকে এসেছে সেখানে নতুন কী তৈরি করুন, এবং "
+            "নতুন কী প্রজেক্টের বাইরে রাখুন।",
+        ),
+    },
     # --- Packages ----------------------------------------------------------
     "package-not-found": {
         "en": RuleStory(

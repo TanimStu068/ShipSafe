@@ -38,6 +38,7 @@ from app.secret_fix import (
     secret_word,
 )
 from conftest import TEST_PASSWORD
+from key_material import generated_key, key_body_lines
 
 # Values used only in tests. They are fake and are never valid credentials.
 REAL_LOOKING = "Ab3Cd9Ef2Gh8Ij1Kl5Mn7Op4Qr6St8"
@@ -207,7 +208,7 @@ def test_the_original_tree_is_never_edited_by_a_secret_fix() -> None:
 
 
 def test_a_private_key_block_cannot_be_rewritten_by_rule() -> None:
-    text = "-----BEGIN RSA PRIVATE KEY-----\nMIIBOgIBAAJBAK\n-----END RSA PRIVATE KEY-----\n"
+    text = generated_key()
     tree = tree_with({"app/key.pem": text})
     finding = record_of(run_scanners(tree).findings[0])
 
@@ -239,7 +240,7 @@ def test_a_secret_in_a_language_shipsafe_cannot_rewrite_is_refused() -> None:
 
 def test_an_unfixable_finding_reports_manual_steps_and_no_button() -> None:
     tree = tree_with(
-        {"app/key.pem": "-----BEGIN RSA PRIVATE KEY-----\nMIIBOgIBAAJBAK\n-----END RSA PRIVATE KEY-----\n"}
+        {"app/key.pem": generated_key()}
     )
     finding = record_of(run_scanners(tree).findings[0])
 
@@ -388,7 +389,7 @@ def test_an_unknown_finding_has_no_fix_option(logged_in: TestClient) -> None:
 def test_the_endpoint_says_a_private_key_cannot_be_fixed(logged_in: TestClient) -> None:
     report = scan_zip(
         logged_in,
-        {"app/key.pem": "-----BEGIN RSA PRIVATE KEY-----\nMIIBOgIBAAJBAK\n-----END RSA PRIVATE KEY-----\n"},
+        {"app/key.pem": generated_key()},
     )
     response = logged_in.get(f"/api/findings/{report['findings'][0]['id']}/fix-option")
     assert response.status_code == 200
@@ -438,7 +439,7 @@ def test_the_agent_endpoint_refuses_a_private_key_and_offers_no_patch(
 ) -> None:
     report = scan_zip(
         logged_in,
-        {"app/key.pem": "-----BEGIN RSA PRIVATE KEY-----\nMIIBOgIBAAJBAK\n-----END RSA PRIVATE KEY-----\n"},
+        {"app/key.pem": generated_key()},
     )
     finding = report["findings"][0]
 
@@ -449,6 +450,22 @@ def test_the_agent_endpoint_refuses_a_private_key_and_offers_no_patch(
     assert body["result"]["status"] == STATUS_REJECTED
     assert not body["result"].get("diff")
     assert "patch_url" not in body["result"]
+
+
+def test_no_key_material_leaves_shipsafe_through_the_api(logged_in: TestClient) -> None:
+    """The report, the fix option and the agent's answer carry no key body."""
+    pem = generated_key()
+    report = scan_zip(logged_in, {"app/key.pem": pem})
+    finding = report["findings"][0]
+    option = logged_in.get(f"/api/findings/{finding['id']}/fix-option").json()
+
+    started = logged_in.post(f"/api/findings/{finding['id']}/agent")
+    assert started.status_code == 202, started.text
+    job = _wait_for_job(logged_in, started.json()["job_id"])
+
+    everything = json.dumps([report, option, job])
+    for line in key_body_lines(pem):
+        assert line not in everything
 
 
 def test_the_project_download_carries_a_secret_fix_and_leaves_the_report_alone(
