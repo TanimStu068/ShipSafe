@@ -72,6 +72,7 @@ export function FindingDetail({
   disabledReason = "",
   onExplanation,
   onLoggedOut,
+  onFixResult,
   agentFallback,
 }: {
   findingId: string;
@@ -83,6 +84,8 @@ export function FindingDetail({
   /** Called with the explanation, so the caller can title the finding with it. */
   onExplanation?: (explanation: Explanation | null) => void;
   onLoggedOut: () => void;
+  /** Called when a fix finished, so the caller can reload what it shows. */
+  onFixResult?: (result: FixResult) => void;
   /**
    * What to offer when the agent fails. The Finding screen has the prompt on
    * the same page, so it only needs a link; the side panel has to take the
@@ -119,6 +122,8 @@ export function FindingDetail({
   // them in refs means a parent that re-renders never restarts a request.
   const report = useRef(onExplanation);
   report.current = onExplanation;
+  const fixResult = useRef(onFixResult);
+  fixResult.current = onFixResult;
   const loggedOut = useRef(onLoggedOut);
   loggedOut.current = onLoggedOut;
 
@@ -225,7 +230,9 @@ export function FindingDetail({
     setFixError(null);
     setFix(null);
     try {
-      setFix(await generateFix(findingId));
+      const result = await generateFix(findingId);
+      setFix(result);
+      fixResult.current?.(result);
     } catch (cause: unknown) {
       if (cause instanceof ApiError && cause.status === 401) {
         loggedOut.current();
@@ -382,6 +389,7 @@ export function FindingDetail({
               : disabledReason
           }
           onLoggedOut={() => loggedOut.current()}
+          onResult={(result) => fixResult.current?.(result)}
           fallback={
             agentFallback ?? (
               <a

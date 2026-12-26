@@ -17,6 +17,7 @@ from app.apply import (
     ApplyError,
     STATE_DIR,
     apply_patch,
+    apply_patches_to_text,
     apply_to_text,
     digest,
     parse_patch,
@@ -80,6 +81,44 @@ def test_a_patch_with_no_hunk_is_refused() -> None:
 def test_an_oversized_patch_is_refused() -> None:
     with pytest.raises(ApplyError, match="too large"):
         parse_patch("x" * 1_000_001)
+
+
+# --- two patches for one file ----------------------------------------------
+
+
+def test_two_patches_for_different_lines_of_one_file_are_both_applied() -> None:
+    """Each fix was proven against the unchanged file, so both must land."""
+    text = "one = 1\ntwo = 2\nthree = 3\nfour = 4\n"
+    first = _unified_diff("app/x.py", text, text.replace("one = 1", "one = 11"))
+    second = _unified_diff("app/x.py", text, text.replace("four = 4", "four = 44"))
+
+    result = apply_patches_to_text(text, [parse_patch(first), parse_patch(second)])
+
+    assert result == "one = 11\ntwo = 2\nthree = 3\nfour = 44\n"
+
+
+def test_the_order_the_two_patches_arrive_in_does_not_matter() -> None:
+    text = "one = 1\ntwo = 2\nthree = 3\nfour = 4\n"
+    first = _unified_diff("app/x.py", text, text.replace("one = 1", "one = 11"))
+    second = _unified_diff("app/x.py", text, text.replace("four = 4", "four = 44"))
+
+    forwards = apply_patches_to_text(text, [parse_patch(first), parse_patch(second)])
+    backwards = apply_patches_to_text(text, [parse_patch(second), parse_patch(first)])
+
+    assert forwards == backwards
+
+
+def test_two_patches_that_change_the_same_lines_are_refused() -> None:
+    text = "one = 1\ntwo = 2\nthree = 3\nfour = 4\n"
+    first = _unified_diff("app/x.py", text, text.replace("two = 2", "two = 22"))
+    second = _unified_diff("app/x.py", text, text.replace("two = 2", "two = 222"))
+
+    with pytest.raises(ApplyError, match="same lines"):
+        apply_patches_to_text(text, [parse_patch(first), parse_patch(second)])
+
+
+def test_no_patches_leaves_the_text_exactly_as_it_was() -> None:
+    assert apply_patches_to_text(OLD, []) == OLD
 
 
 # --- the snapshot -----------------------------------------------------------

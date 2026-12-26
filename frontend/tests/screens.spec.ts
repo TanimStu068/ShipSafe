@@ -602,6 +602,132 @@ test.describe("ShipSafe screens", () => {
     expect(await hasHorizontalOverflow(page)).toBe(false);
   });
 
+  test("The report always offers the whole project, even with no fix yet", async ({
+    page,
+  }) => {
+    await scanAndOpenReport(page, riskyZip());
+
+    await expect(page.getByRole("heading", { name: "Your project" })).toBeVisible();
+    const download = page.getByRole("link", { name: "Download project" });
+    await expect(download).toBeVisible();
+    await expect(download).toHaveAttribute("href", /\/api\/scans\/.+\/project\.zip$/);
+    await expect(
+      page.getByText(/unchanged, because no fix has passed its rescan yet/),
+    ).toBeVisible();
+    expect(await hasHorizontalOverflow(page)).toBe(false);
+  });
+
+  test("Download project says why when ShipSafe no longer holds the code", async ({
+    page,
+  }) => {
+    await page.route("**/api/scans/*/project", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          scan_id: "scan-1",
+          available: false,
+          fixed_files: [],
+          download_url: "",
+          reason:
+            "The temporary copy of this project has expired, so upload the code again.",
+        }),
+      }),
+    );
+
+    await scanAndOpenReport(page, riskyZip());
+
+    // The button is still shown, disabled, with the reason beside it.
+    await expect(page.getByRole("button", { name: "Download project" })).toBeDisabled();
+    await expect(
+      page.getByText(
+        "The temporary copy of this project has expired, so upload the code again.",
+      ),
+    ).toBeVisible();
+  });
+
+  test("Download project reloads after a fix with AI finishes", async ({ page }) => {
+    const diff = [
+      "--- a/app/report.py",
+      "+++ b/app/report.py",
+      "@@ -5 +5 @@",
+      '-    return subprocess.check_output("tar " + filename, shell=True)',
+      '+    return subprocess.check_output(["tar", filename])',
+      "",
+    ].join("\n");
+
+    // The server is asked twice: once when the report opens and once after the
+    // fix finished. Only the second answer names a fixed file.
+    let asked = 0;
+    await page.route("**/api/scans/*/project", (route) => {
+      asked += 1;
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          scan_id: "scan-1",
+          available: true,
+          fixed_files: asked > 1 ? ["app/report.py"] : [],
+          download_url: "/api/scans/scan-1/project.zip",
+          reason: "",
+        }),
+      });
+    });
+    await page.route("**/api/findings/*/agent", (route) =>
+      route.fulfill({
+        status: 202,
+        contentType: "application/json",
+        body: JSON.stringify({
+          job_id: "job-3",
+          status: "done",
+          steps: [
+            {
+              tool: "read_file",
+              status: "ok",
+              detail: "Read app/report.py with secrets masked.",
+            },
+            {
+              tool: "run_scan",
+              status: "ok",
+              detail: "The finding is gone and nothing new appeared.",
+            },
+          ],
+          result: {
+            status: "passed_rescan",
+            source: "ai",
+            label: "Passed rescan - review and test before using",
+            file: "app/report.py",
+            notes: ["Attempt 1: It removes the shell."],
+            fix_id: "abc123",
+            diff,
+            patch_url: "/api/fixes/abc123/patch",
+            zip_url: "/api/fixes/abc123/zip",
+          },
+          detail: "",
+        }),
+      }),
+    );
+
+    await scanAndOpenReport(page, riskyZip());
+    await expect(
+      page.getByText(/unchanged, because no fix has passed its rescan yet/),
+    ).toBeVisible();
+
+    await page.getByRole("button", { name: "Fix with AI" }).first().click();
+
+    // The individual downloads are still offered for this one fix.
+    await expect(page.getByRole("link", { name: "Download patch" }).first()).toBeVisible();
+    await expect(
+      page.getByRole("link", { name: "Download fixed ZIP" }).first(),
+    ).toBeVisible();
+    // And the whole project now names the fixed file.
+    await expect(
+      page.getByText(
+        /with 1 fixed file: app\/report\.py\. Only fixes that passed their own rescan are in it\./,
+      ),
+    ).toBeVisible();
+  });
+
   test("Copy prompt puts the prompt on the clipboard", async ({ page, context, browserName }) => {
     test.skip(browserName !== "chromium", "Only Chromium grants clipboard access here.");
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);

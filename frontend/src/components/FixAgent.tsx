@@ -22,6 +22,7 @@ export function FixAgent({
   disabled = false,
   disabledReason = "",
   onLoggedOut,
+  onResult,
   fallback,
   compact = false,
 }: {
@@ -30,6 +31,8 @@ export function FixAgent({
   disabled?: boolean;
   disabledReason?: string;
   onLoggedOut: () => void;
+  /** Called once a result arrives, so the caller can reload what it shows. */
+  onResult?: (result: FixResult) => void;
   /** Offered when the agent fails, so the reader is never left with nothing. */
   fallback: ReactNode;
   /** Smaller text, for the finding cards on the report. */
@@ -41,6 +44,9 @@ export function FixAgent({
   const [result, setResult] = useState<FixResult | null>(null);
   const [reused, setReused] = useState(false);
   const timer = useRef<number | undefined>(undefined);
+  // Held in a ref so a parent that re-renders never restarts a running job.
+  const resultCallback = useRef(onResult);
+  resultCallback.current = onResult;
 
   useEffect(
     () => () => {
@@ -54,6 +60,7 @@ export function FixAgent({
     if (job.status === "done" && job.result) {
       setResult(job.result);
       setRunning(false);
+      resultCallback.current?.(job.result);
       return true;
     }
     if (job.status === "failed") {
@@ -182,9 +189,10 @@ export function FixAgent({
           </p>
           <CodeText>{result.diff}</CodeText>
           <p className="ss-body-2">
-            The counts at the top of the report do not change yet. ShipSafe
-            never edits your project, so this finding is still in your code
-            until you apply the patch below and scan again.
+            The counts at the top of the report do not change yet, because the
+            stored scan is not rewritten. This fix is already in the project
+            download on the report, so you can take the whole fixed project
+            from there.
           </p>
           <div className="ss-row">
             {result.patch_url && (

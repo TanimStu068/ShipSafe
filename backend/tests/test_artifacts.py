@@ -18,7 +18,9 @@ from app.artifacts import (
     TEMPORARY_CODE_TTL_SECONDS,
     TemporaryTreeStore,
     build_fixed_zip,
+    build_project_zip,
     build_zip_bytes,
+    project_zip_filename,
     zip_filename,
 )
 from app.fetch import SourceFile, SourceTree
@@ -77,6 +79,40 @@ def test_an_oversized_zip_is_refused_rather_than_built() -> None:
 
 def test_the_download_filename_is_built_from_the_fixed_file() -> None:
     assert zip_filename("app/report.py") == "shipsafe-fixed-report.py.zip"
+
+
+# --- the whole project ------------------------------------------------------
+
+
+def test_the_project_zip_holds_every_fixed_file_and_leaves_the_rest_alone() -> None:
+    data = build_project_zip(
+        tree(), {"app/report.py": NEW, "app/main.py": "print('bye')\n"}
+    )
+    assert names(data) == ["app/main.py", "app/report.py"]
+    assert text_in(data, "app/report.py") == NEW
+    assert text_in(data, "app/main.py") == "print('bye')\n"
+
+
+def test_the_project_zip_of_an_unchanged_project_is_the_scanned_code() -> None:
+    data = build_project_zip(tree(), {})
+    assert text_in(data, "app/report.py") == OLD
+    assert text_in(data, "app/main.py") == "print('hi')\n"
+
+
+def test_building_the_project_zip_never_changes_the_original_tree() -> None:
+    original = tree()
+    build_project_zip(original, {"app/report.py": NEW})
+    assert original.files[0].text == OLD
+
+
+def test_the_project_filename_is_built_from_the_repository_name() -> None:
+    assert project_zip_filename("github:octocat/Hello-World") == "shipsafe-Hello-World.zip"
+    assert project_zip_filename("zip") == "shipsafe-project.zip"
+    assert project_zip_filename("demo:planted-flaws") == "shipsafe-project.zip"
+
+
+def test_the_project_filename_holds_no_character_outside_a_plain_set() -> None:
+    assert project_zip_filename('github:owner/re"po\nrt') == "shipsafe-report.zip"
 
 
 # --- the temporary code -----------------------------------------------------

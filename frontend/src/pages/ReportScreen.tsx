@@ -8,6 +8,7 @@ import {
 } from "../api";
 import { FixAgent } from "../components/FixAgent";
 import { FindingDetail } from "../components/FindingDetail";
+import { ProjectDownload } from "../components/ProjectDownload";
 import { SEVERITY_COLOUR, SeverityDonut } from "../components/Charts";
 import { TrafficLight } from "../components/TrafficLight";
 import {
@@ -82,6 +83,9 @@ export function ReportScreen({
   const { report, error, loading, retry } = useScanReport(scanId, onLoggedOut);
   const [noticePending, setNoticePending] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
+  // Bumped whenever a fix finishes, so the project download asks the server
+  // again and its count of fixed files goes up.
+  const [fixes, setFixes] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -122,6 +126,7 @@ export function ReportScreen({
   const openFinding = report.findings.find((item) => item.id === openId) ?? null;
   const planted = report.source.startsWith("demo:");
   const { first, rest } = splitFixFirst(report.findings);
+  const onFixResult = () => setFixes((value) => value + 1);
 
   return (
     <div className="flex flex-col gap-6">
@@ -134,6 +139,20 @@ export function ReportScreen({
 
       <SummaryRow report={report} onRescan={onRescan} />
 
+      <Panel className="flex flex-col gap-3">
+        <Heading level={2}>Your project</Heading>
+        <p className="ss-body-2">
+          Download the code ShipSafe scanned as a ZIP, with every fix that
+          passed its own rescan applied to it. Nothing is pushed anywhere: the
+          download is yours to apply, review and test.
+        </p>
+        <ProjectDownload
+          scanId={scanId}
+          refresh={fixes}
+          onLoggedOut={onLoggedOut}
+        />
+      </Panel>
+
       {report.findings.length === 0 ? (
         <EmptyBlock
           title="No findings"
@@ -145,6 +164,7 @@ export function ReportScreen({
             findings={first}
             planted={planted}
             noticePending={noticePending}
+            onFixResult={onFixResult}
             onInspect={setOpenId}
             onOpenFinding={onOpenFinding}
             onLoggedOut={onLoggedOut}
@@ -155,6 +175,7 @@ export function ReportScreen({
               total={report.findings.length}
               planted={planted}
               noticePending={noticePending}
+              onFixResult={onFixResult}
               onInspect={setOpenId}
               onOpenFinding={onOpenFinding}
               onLoggedOut={onLoggedOut}
@@ -169,6 +190,7 @@ export function ReportScreen({
         <FindingDrawer
           finding={openFinding}
           noticePending={noticePending}
+          onFixResult={onFixResult}
           onClose={() => setOpenId(null)}
           onOpenFull={() => onOpenFinding(openFinding.id)}
           onLoggedOut={onLoggedOut}
@@ -402,6 +424,7 @@ type CardProps = {
   finding: Finding;
   planted: boolean;
   noticePending: boolean;
+  onFixResult: () => void;
   onInspect: (findingId: string) => void;
   onOpenFinding: (findingId: string) => void;
   onLoggedOut: () => void;
@@ -419,6 +442,7 @@ function FindingCard({
   finding,
   planted,
   noticePending,
+  onFixResult,
   onInspect,
   onOpenFinding,
   onLoggedOut,
@@ -463,6 +487,7 @@ function FindingCard({
           compact
           disabled={noticePending}
           disabledReason="Read and accept the Gemini free-tier notice on a finding before using Fix with AI."
+          onResult={onFixResult}
           onLoggedOut={onLoggedOut}
           fallback={
             <Button variant="quiet" size="sm" onClick={() => onOpenFinding(finding.id)}>
@@ -501,6 +526,7 @@ function FixFirst({
   findings,
   planted,
   noticePending,
+  onFixResult,
   onInspect,
   onOpenFinding,
   onLoggedOut,
@@ -508,6 +534,7 @@ function FixFirst({
   findings: Finding[];
   planted: boolean;
   noticePending: boolean;
+  onFixResult: () => void;
   onInspect: (findingId: string) => void;
   onOpenFinding: (findingId: string) => void;
   onLoggedOut: () => void;
@@ -535,6 +562,7 @@ function FixFirst({
               finding={finding}
               planted={planted}
               noticePending={noticePending}
+              onFixResult={onFixResult}
               onInspect={onInspect}
               onOpenFinding={onOpenFinding}
               onLoggedOut={onLoggedOut}
@@ -561,6 +589,7 @@ function AllFindings({
   total,
   planted,
   noticePending,
+  onFixResult,
   onInspect,
   onOpenFinding,
   onLoggedOut,
@@ -570,6 +599,7 @@ function AllFindings({
   total: number;
   planted: boolean;
   noticePending: boolean;
+  onFixResult: () => void;
   onInspect: (findingId: string) => void;
   onOpenFinding: (findingId: string) => void;
   onLoggedOut: () => void;
@@ -632,6 +662,7 @@ function AllFindings({
                       finding={finding}
                       planted={planted}
                       noticePending={noticePending}
+                      onFixResult={onFixResult}
                       onInspect={onInspect}
                       onOpenFinding={onOpenFinding}
                       onLoggedOut={onLoggedOut}
@@ -811,12 +842,14 @@ function NotesPanel({ report }: { report: ScanReport }) {
 function FindingDrawer({
   finding,
   noticePending,
+  onFixResult,
   onClose,
   onOpenFull,
   onLoggedOut,
 }: {
   finding: Finding;
   noticePending: boolean;
+  onFixResult: () => void;
   onClose: () => void;
   onOpenFull: () => void;
   onLoggedOut: () => void;
@@ -885,6 +918,7 @@ function FindingDrawer({
           findingId={finding.id}
           finding={finding}
           disabled={noticePending}
+          onFixResult={onFixResult}
           disabledReason="Read and accept the Gemini free-tier notice on a finding before using Fix with AI."
           agentFallback={
             <Button variant="quiet" size="sm" onClick={onOpenFull}>

@@ -80,6 +80,21 @@ export type ScanReport = {
   findings: Finding[];
 };
 
+/**
+ * Whether the whole scanned project can be downloaded as a ZIP, and which
+ * files a proven fix has changed in it.
+ */
+export type ProjectDownload = {
+  scan_id: string;
+  available: boolean;
+  /** The files a fix that passed its rescan has changed. */
+  fixed_files: string[];
+  /** Empty when the project cannot be built. */
+  download_url: string;
+  /** ShipSafe's own reason when it cannot. */
+  reason: string;
+};
+
 export type HistoryEntry = {
   id: string;
   source: string;
@@ -339,6 +354,11 @@ export function scanDemo(): Promise<ScanReport> {
 
 export function getScan(scanId: string): Promise<ScanReport> {
   return request<ScanReport>(`/api/scans/${encodeURIComponent(scanId)}`);
+}
+
+/** Ask whether the whole project can be downloaded, and with which fixes in it. */
+export function getProjectDownload(scanId: string): Promise<ProjectDownload> {
+  return request<ProjectDownload>(`/api/scans/${encodeURIComponent(scanId)}/project`);
 }
 
 /** Repeat a stored public-GitHub scan as a job the Progress screen can follow. */

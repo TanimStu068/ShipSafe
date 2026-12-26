@@ -325,6 +325,65 @@ def apply_to_text(text: str, patch: FilePatch) -> str:
     return "\n".join(result) + ("\n" if text.endswith("\n") else "")
 
 
+def apply_patches_to_text(text: str, patches: Sequence[FilePatch]) -> str:
+    """The text with every patch applied to it, or a refusal when two overlap.
+
+    Each patch was proven against the same unchanged file, so none of them can
+    be applied to the result of another: their line numbers all count into the
+    original text. Every patch is therefore checked against that original on
+    its own, and then the changes they make are put together in one pass over
+    it, in file order.
+
+    The surrounding context of two patches may overlap without either of them
+    changing the other's lines, so only the lines a patch really changes are
+    compared. Two fixes that change the same lines cannot both be true of one
+    file, so that is a refusal rather than a silent choice between them.
+    """
+    if not patches:
+        return text
+    for patch in patches:
+        # Refuses a patch whose context is not the text it was written for.
+        apply_to_text(text, patch)
+
+    edits = sorted(
+        (_net_edit(hunk) for patch in patches for hunk in patch.hunks),
+        key=lambda edit: edit[0],
+    )
+    position = 0
+    result: list[str] = []
+    for start, removed, added in edits:
+        if start < position:
+            raise ApplyError(
+                "Two fixes for this file change the same lines, so ShipSafe "
+                "cannot put them in one copy of it."
+            )
+        result.extend(text.splitlines()[position:start])
+        result.extend(added)
+        position = start + removed
+    original = text.splitlines()
+    result.extend(original[position:])
+    return "\n".join(result) + ("\n" if text.endswith("\n") else "")
+
+
+def _net_edit(hunk: Hunk) -> tuple[int, int, list[str]]:
+    """What one hunk changes, as ``(first line, lines removed, lines added)``.
+
+    Lines are counted from zero into the original text. The context lines
+    around the change are dropped, so two hunks whose context overlaps can
+    still be put together as long as neither changes the other's lines.
+    """
+    first = 0
+    while first < len(hunk.lines) and hunk.lines[first][:1] == " ":
+        first += 1
+    last = len(hunk.lines)
+    while last > first and hunk.lines[last - 1][:1] == " ":
+        last -= 1
+    changed = hunk.lines[first:last]
+    removed = sum(1 for line in changed if line[:1] in {" ", "-"})
+    added = [line[1:] for line in changed if line[:1] == "+"]
+    return hunk.old_start - 1 + first, removed, added
+
+
 # --- the local file ---------------------------------------------------------
 
 
@@ -541,6 +600,7 @@ __all__ = [
     "MAX_BACKUPS",
     "STATE_DIR",
     "apply_patch",
+    "apply_patches_to_text",
     "apply_to_text",
     "digest",
     "parse_patch",

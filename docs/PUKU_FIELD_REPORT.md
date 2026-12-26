@@ -3315,3 +3315,116 @@ configuration) and a very fast scan that finishes before the first poll.
   the suite should behave when a key is present.
 - The demo route still answers with a finished report rather than a job, so
   "Try a vulnerable app" does not show the Progress screen.
+
+---
+
+## Task 23 - Download the whole fixed project from the report
+
+**Model:** Claude Opus 4.8
+
+**What was asked**
+After a scan and after fixing issues with the agent, can the reader download
+the folder? ShipSafe should always show a button so the reader can download
+their fixed project at any time.
+
+**What was built**
+
+A **Your project** panel on the Report screen with a **Download project**
+button that is always rendered. It is answered by the server, which says
+whether ShipSafe still holds a copy of the code to build the ZIP from.
+
+- `GET /api/scans/{scan_id}/project` - availability, the fixed-file list and
+  the download URL. It never fetches anything.
+- `GET /api/scans/{scan_id}/project.zip` - the scanned code as a ZIP with every
+  fix that passed its own rescan applied. Built on request, nothing written to
+  disk.
+
+Backend pieces:
+
+- `app/apply.py` gained `apply_patches_to_text()`. It validates every patch
+  against the original text, uses `_net_edit()` so overlapping context is not a
+  conflict, applies the sorted net edits in one pass, and refuses with an
+  `ApplyError` when two patches change the same original lines. An empty patch
+  list returns the text unchanged.
+- `app/artifacts.py` gained `build_project_zip()` and `project_zip_filename()`.
+  The ZIP is built by replacing file contents, never by mutating the source
+  tree, and skipped and binary metadata are preserved.
+- `app/agent.py` gained `ScanFixStore`, which keeps only passed diffs, grouped
+  by scan and file. Identical diffs are de-duplicated, several distinct patches
+  for one file are all kept, and reads return defensive copies.
+- `app/main.py` initialises `app.state.scan_fixes` and records passed results
+  from both the synchronous **Generate fix** and the asynchronous **Fix with
+  AI**. A missing file and a non-fitting or overlapping patch both answer
+  `409`; an oversized ZIP answers `413`; download headers are sanitised.
+  Availability is refused when a previously fixed path is missing from the
+  tree ShipSafe holds.
+
+Frontend pieces: `ProjectDownload` and `getProjectDownload()` in `api.ts`, a
+new `components/ProjectDownload.tsx` that handles loading, unavailable, error,
+unchanged and fixed-file-count states, and `onResult` / `onFixResult` plumbing
+through `FixAgent`, `FindingDetail` and `ReportScreen` so the panel reloads
+after either fix button. The individual **Download patch** and **Download fixed
+ZIP** links are unchanged.
+
+**Live check, with a real Gemini key (`gemini-3.5-flash-lite`)**
+
+An uploaded ZIP holding `python-subprocess-shell-true` in `app/report.py`:
+
+```
+project before fix: fixed_files: []
+agent done | result: passed_rescan | file: app/report.py
+project after fix:  fixed_files: ['app/report.py']
+zip 200 attachment; filename="shipsafe-project.zip"
+fixed line:     return subprocess.check_output(["tar", filename])
+shell=True still present: False
+stored report findings after fix: 1
+original source untouched:     return subprocess.check_output("tar " + filename, shell=True)
+```
+
+The stored report keeps its original counts, because a passed fix proves a patch
+against ShipSafe's copy and never rewrites the scan.
+
+**Errors**
+
+1. One `multi_replace_string_in_file` against `FixAgent.tsx` failed preflight
+   and applied nothing. The file was re-read and the edits were applied with
+   `apply_patch`.
+2. `npm run build` failed with `TS17001: JSX elements cannot have multiple
+   attributes with the same name` in `FindingDetail.tsx`: a duplicate
+   `onResult` prop. Removed; the build is clean.
+3. The first browser run of the new tests failed because the server on port
+   8133 had been started before `app/main.py` last changed, so it answered
+   `404` on the project routes. A server on current code was started and the
+   whole suite passed against it.
+4. Two new backend tests first failed with `KeyError: 'message'` (findings
+   carry `masked_snippet`, not `message`) and then with a wrong fixed-file
+   list, because `risky_finding()` picked the first risky-code finding in any
+   file. Both helpers now select by file as well.
+
+**Tests**
+
+- `backend/tests/test_project_download.py`, 16 tests: authentication, unknown
+  scans, availability and expired temporary copies, unchanged and fixed ZIP
+  contents, a refused fix, several fixed files, two fixes in one file,
+  overlapping patches refused with `409`, safe download headers, GitHub
+  refetch after expiry, a missing fixed file, no disk writes and no scan-data
+  mutation.
+- `cd backend && ../.venv/bin/python -m pytest -q`: **1013 passed, 1 warning**.
+- `cd frontend && npm run build`: clean.
+- `npx playwright test` against a server on current code: **142 passed**
+  (phone-360 and desktop), including three new Download project journeys.
+
+**Not done, or worth knowing**
+
+- **No whole-project browser journey against a live model.** The refresh after
+  **Fix with AI** is covered by a routed test, and the real end-to-end run was
+  made against the API rather than through the browser.
+- **A server started before this change answers `404`** on the project routes
+  until it is restarted.
+- **Pushing the fixed project to GitHub is not built.** ShipSafe has no GitHub
+  write path at all: `load_from_github` clones anonymously, so only public
+  repositories are read, and `app/artifacts.py` states that ShipSafe never
+  pushes a change anywhere. The only push-related code is `app/guard.py`, a
+  local pre-push hook that blocks a push carrying a high or critical finding.
+  Adding a push needs a stored write-scope token, a branch, and a decision
+  between pushing and opening a pull request.

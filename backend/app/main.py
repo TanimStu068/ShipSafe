@@ -30,6 +30,7 @@ from .auth import (
 from .agent import (
     AgentJobStore,
     AgentUnavailable,
+    ScanFixStore,
     VerifiedFixStore,
     build_agent_model,
     run_agent,
@@ -39,6 +40,8 @@ from .artifacts import (
     FixZipStore,
     TemporaryTreeStore,
     build_fixed_zip,
+    build_project_zip,
+    project_zip_filename,
     zip_filename,
 )
 from .ai import Explanation, builtin_explanation, explain_finding
@@ -57,7 +60,7 @@ from .config import (
     load_gemini_settings,
     load_settings,
 )
-from .apply import ApplyError, apply_to_text, parse_patch
+from .apply import ApplyError, apply_patches_to_text, apply_to_text, parse_patch
 from .db import ScanStore
 from .compare import compare_scans
 from .demo import DemoUnavailable, generate_demo_tree, is_demo_source
@@ -197,6 +200,9 @@ def create_app() -> FastAPI:
     # the button again reuses it instead of spending another model call.
     app.state.agent_jobs = AgentJobStore()
     app.state.verified_fixes = VerifiedFixStore()
+    # Every patch that passed its rescan, kept per scan, so the whole project
+    # can be downloaded with all of them applied at once.
+    app.state.scan_fixes = ScanFixStore()
     # Uploaded code is kept in memory for a short expiry, so a patch and a fixed
     # ZIP can be offered for a ZIP scan, and is deleted as soon as it expires or
     # the cap pushes it out. Nothing is written to disk.
@@ -736,6 +742,7 @@ def create_app() -> FastAPI:
             fix_slots.release()
         if result.passed:
             app.state.verified_fixes.add(finding_id, result)
+            app.state.scan_fixes.add(str(record["scan_id"]), result)
             _offer_fixed_zip(app, tree, result)
         return result.as_dict()
 
@@ -853,6 +860,7 @@ def create_app() -> FastAPI:
                 fix_slots.release()
             if result.passed:
                 app.state.verified_fixes.add(finding_id, result)
+                app.state.scan_fixes.add(str(record["scan_id"]), result)
                 _offer_fixed_zip(app, tree, result)
             app.state.agent_jobs.finish(job.job_id, result)
 
@@ -916,6 +924,97 @@ def create_app() -> FastAPI:
             media_type="application/zip",
             headers={
                 "Content-Disposition": f'attachment; filename="{safe_filename(filename)}"',
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
+    @app.get(f"{API_PREFIX}/scans/{{scan_id}}/project")
+    def project_download_state(scan_id: str, request: Request) -> dict[str, object]:
+        """Whether the whole project can be downloaded, and what it would hold.
+
+        The answer never fetches anything: it says whether ShipSafe still holds
+        the copy of the code, and which files a proven fix has changed in it.
+        """
+        require_login(request, load_settings(), sessions)
+        record = store.get_scan(scan_id)
+        if record is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Scan not found."
+            )
+        files = app.state.scan_fixes.files(scan_id)
+        held = app.state.temp_trees.get(scan_id) is not None
+        repeatable = str(record.get("source", "")).startswith("github:")
+        # A fix in a file the copy no longer holds cannot be applied, so the
+        # answer says the project cannot be built rather than offering a link
+        # that would fail.
+        if held:
+            tree = app.state.temp_trees.get(scan_id)
+            held_paths = {item.path for item in tree.files} if tree is not None else set()
+            if any(path not in held_paths for path in files):
+                held = False
+        return {
+            "scan_id": scan_id,
+            "available": held or repeatable,
+            "fixed_files": files,
+            "download_url": f"{API_PREFIX}/scans/{scan_id}/project.zip"
+            if (held or repeatable)
+            else "",
+            "reason": ""
+            if (held or repeatable)
+            else (
+                "ShipSafe no longer holds a copy of this code, so the project "
+                "cannot be built. Scan it again to download it."
+            ),
+        }
+
+    @app.get(f"{API_PREFIX}/scans/{{scan_id}}/project.zip")
+    def download_project(scan_id: str, request: Request) -> Response:
+        """Download the scanned project as a ZIP, with every proven fix applied.
+
+        Only fixes that passed their own rescan are in it, so the ZIP never
+        holds a change ShipSafe could not prove. It is built on request from
+        the copy ShipSafe holds, nothing is written to disk, and nothing is
+        pushed anywhere: the download is the reader's to apply.
+        """
+        require_login(request, load_settings(), sessions)
+        record = store.get_scan(scan_id)
+        if record is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Scan not found."
+            )
+        tree = _tree_for_fix(app, store, scan_id)
+        changes: dict[str, str] = {}
+        try:
+            for path, diffs in app.state.scan_fixes.diffs(scan_id).items():
+                original = _file_text(tree, path)
+                changes[path] = apply_patches_to_text(
+                    original, [parse_patch(diff) for diff in diffs]
+                )
+            data = build_project_zip(tree, changes)
+        except FixUnavailable:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    "A file ShipSafe fixed is not in the copy of the code it "
+                    "now holds, so the project cannot be built. Scan it again."
+                ),
+            ) from None
+        except ApplyError:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="A proven fix no longer fits this copy of the code. Scan it again.",
+            ) from None
+        except ArtifactUnavailable as error:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=str(error)
+            ) from error
+        return Response(
+            content=data,
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": (
+                    f'attachment; filename="{safe_filename(project_zip_filename(str(record["source"])))}"'
+                ),
                 "X-Content-Type-Options": "nosniff",
             },
         )

@@ -335,6 +335,40 @@ class VerifiedFixStore:
             return self._entries.get(finding_id)
 
 
+class ScanFixStore:
+    """Every verified fix of one scan, so the whole project can be downloaded.
+
+    Only a patch that passed its rescan is recorded here. Two findings in one
+    file keep both of their patches, because each was proven against the same
+    unchanged file; the download merges them, and refuses when they touch the
+    same lines. The store lives as long as the temporary copy of the code it
+    was proven on, which is the only time a download can be built from it.
+    """
+
+    def __init__(self) -> None:
+        self._diffs: dict[str, dict[str, list[str]]] = {}
+        self._lock = threading.Lock()
+
+    def add(self, scan_id: str, result: FixResult) -> None:
+        if not result.passed or not result.diff or not result.file:
+            return
+        with self._lock:
+            patches = self._diffs.setdefault(scan_id, {}).setdefault(result.file, [])
+            if result.diff not in patches:
+                patches.append(result.diff)
+
+    def diffs(self, scan_id: str) -> dict[str, list[str]]:
+        with self._lock:
+            return {
+                path: list(patches)
+                for path, patches in self._diffs.get(scan_id, {}).items()
+            }
+
+    def files(self, scan_id: str) -> list[str]:
+        with self._lock:
+            return sorted(self._diffs.get(scan_id, {}))
+
+
 # --- the tools --------------------------------------------------------------
 
 
@@ -774,6 +808,7 @@ __all__ = [
     "MAX_ATTEMPTS",
     "MAX_TOOL_CALLS",
     "OpenAiAgentModel",
+    "ScanFixStore",
     "StructuredAgentModel",
     "VerifiedFixStore",
     "apply_edit_tool",

@@ -85,6 +85,28 @@ def build_fixed_zip(tree: SourceTree, path: str, new_text: str) -> bytes:
     return build_zip_bytes(_with_file(tree, path, new_text))
 
 
+def build_project_zip(tree: SourceTree, changes: dict[str, str]) -> bytes:
+    """The tree with every fixed file replaced, as one ZIP the reader downloads.
+
+    ``changes`` maps a project-relative path to the text a proven fix produced
+    for it. The original tree is never changed.
+    """
+    return build_zip_bytes(
+        SourceTree(
+            source=tree.source,
+            files=[
+                item if item.path not in changes else SourceFile(path=item.path, text=changes[item.path])
+                for item in tree.files
+            ],
+            skipped_files=tree.skipped_files,
+            notes=list(tree.notes),
+            skipped_paths=set(tree.skipped_paths),
+            binary_files=tree.binary_files,
+            binary_paths=set(tree.binary_paths),
+        )
+    )
+
+
 class TemporaryTreeStore:
     """Bounded, thread-safe store of uploaded trees, kept only for a short time.
 
@@ -176,6 +198,18 @@ def zip_filename(path: str) -> str:
     return f"shipsafe-fixed-{name}.zip"
 
 
+def project_zip_filename(source: str) -> str:
+    """A download filename for the whole project, built from its source.
+
+    The source is ``zip``, ``demo:...`` or ``github:owner/repo``, so only the
+    repository name is used and anything else falls back to a plain name.
+    """
+    name = source.split(":", 1)[1] if source.startswith("github:") else "project"
+    name = name.rsplit("/", 1)[-1]
+    safe = "".join(character for character in name if character.isalnum() or character in "._-")
+    return f"shipsafe-{safe.strip('._-') or 'project'}.zip"
+
+
 __all__ = [
     "ArtifactUnavailable",
     "FixZipStore",
@@ -185,6 +219,8 @@ __all__ = [
     "TEMPORARY_CODE_TTL_SECONDS",
     "TemporaryTreeStore",
     "build_fixed_zip",
+    "build_project_zip",
     "build_zip_bytes",
+    "project_zip_filename",
     "zip_filename",
 ]

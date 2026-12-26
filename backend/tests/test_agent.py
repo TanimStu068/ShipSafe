@@ -30,6 +30,7 @@ from app.agent import (
     AGENT_TIME_LIMIT_SECONDS,
     MAX_ATTEMPTS,
     AgentUnavailable,
+    ScanFixStore,
     VerifiedFixStore,
     apply_edit_tool,
     build_agent_model,
@@ -554,6 +555,55 @@ def test_a_rejected_fix_is_never_stored_as_verified() -> None:
     result, _ = run(ScriptedModel([edit(replacement=["    return eval(filename)"])]))
     store.add("finding-1", result)
     assert store.get("finding-1") is None
+
+
+# --- the fixes of one scan, for the whole-project download ------------------
+
+
+def test_only_a_fix_that_passed_its_rescan_is_kept_for_the_project() -> None:
+    store = ScanFixStore()
+    passed, _ = run(ScriptedModel([edit()]))
+    refused, _ = run(ScriptedModel([edit(replacement=["    return eval(filename)"])]))
+
+    store.add("scan-1", passed)
+    store.add("scan-1", refused)
+
+    assert store.files("scan-1") == ["app/report.py"]
+    assert store.diffs("scan-1") == {"app/report.py": [passed.diff]}
+
+
+def test_two_fixes_in_one_file_are_both_kept_for_the_project() -> None:
+    """Each was proven against the unchanged file, so neither may be dropped."""
+    store = ScanFixStore()
+    first, _ = run(ScriptedModel([edit()]))
+    second, _ = run(ScriptedModel([edit()]))
+    second.diff = second.diff.replace("check_output", "check_call")
+
+    store.add("scan-1", first)
+    store.add("scan-1", second)
+
+    assert store.diffs("scan-1") == {"app/report.py": [first.diff, second.diff]}
+
+
+def test_the_same_fix_pressed_twice_is_kept_once() -> None:
+    store = ScanFixStore()
+    result, _ = run(ScriptedModel([edit()]))
+
+    store.add("scan-1", result)
+    store.add("scan-1", result)
+
+    assert store.diffs("scan-1") == {"app/report.py": [result.diff]}
+
+
+def test_fixes_are_kept_per_scan_and_never_leak_into_another() -> None:
+    store = ScanFixStore()
+    result, _ = run(ScriptedModel([edit()]))
+
+    store.add("scan-1", result)
+
+    assert store.files("scan-1") == ["app/report.py"]
+    assert store.files("scan-2") == []
+    assert store.diffs("scan-2") == {}
 
 
 # --- the endpoint ----------------------------------------------------------
