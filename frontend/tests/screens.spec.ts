@@ -4,10 +4,13 @@ import {
   hasHorizontalOverflow,
   hasPassword,
   injectionZip,
+  keyHeaderZip,
   login,
   manyFindingsZip,
   mixedZip,
+  partialSecretZip,
   riskyZip,
+  signingSecretZip,
   unparseableZip,
 } from "./helpers";
 
@@ -694,6 +697,64 @@ test.describe("ShipSafe screens", () => {
     expect(cards).toBeGreaterThan(0);
     await expect(page.getByRole("button", { name: "Fix with AI" })).toHaveCount(cards);
     expect(await hasHorizontalOverflow(page)).toBe(false);
+  });
+
+  test("A signing secret a rule cannot recognise is still fixed by rule", async ({
+    page,
+  }) => {
+    // The value is weak, so the secrets scanner does not see it - the risky-code
+    // rule does. The screen must offer the button and never the "no longer
+    // holds a value" refusal.
+    await scanAndOpenReport(page, signingSecretZip());
+
+    await page.getByRole("button", { name: /Open finding/ }).first().click();
+    await expect(page.getByRole("button", { name: "Fix with AI" })).toBeVisible();
+    await page.getByRole("button", { name: "Generate fix" }).click();
+
+    await expect(page.getByText(/no longer holds a value/)).toHaveCount(0);
+    await expect(
+      page.getByText("Passed rescan - review and test before using"),
+    ).toBeVisible();
+    // The value was rewritten by ShipSafe's own rule, so no model saw it and no
+    // patch is downloadable.
+    await expect(page.getByText(/No model was asked/)).toBeVisible();
+    await expect(page.getByRole("link", { name: "Download patch" })).toHaveCount(0);
+    const body = await page.locator("body").innerText();
+    expect(body).not.toContain("not-random-at-all");
+  });
+
+  test("A signing secret inside a larger expression is refused with the real reason", async ({
+    page,
+  }) => {
+    await scanAndOpenReport(page, partialSecretZip());
+
+    await page.getByRole("button", { name: /Open finding/ }).first().click();
+    // No button that could only fail, and never the misleading wording.
+    await expect(page.getByRole("button", { name: "Fix with AI" })).toHaveCount(0);
+    await expect(page.getByText(/no longer holds a value/)).toHaveCount(0);
+    await expect(page.getByText(/ShipSafe cannot fix this/)).toBeVisible();
+    await expect(page.getByText(/not a plain assignment/)).toBeVisible();
+  });
+
+  test("A key block is never offered a rewrite, whatever rule reported it", async ({
+    page,
+  }) => {
+    await scanAndOpenReport(page, keyHeaderZip());
+
+    const cards = await page.getByText("Open finding →").count();
+    expect(cards).toBeGreaterThan(0);
+    // Every finding on this report is about a key block.
+    await expect(page.getByRole("button", { name: "Fix with AI" })).toHaveCount(0);
+
+    await page.getByRole("button", { name: /Open finding/ }).first().click();
+    await expect(page.getByText(/ShipSafe cannot fix this/)).toBeVisible();
+    await expect(page.getByText(/never rewrites a private key block/)).toBeVisible();
+    await expect(page.getByRole("button", { name: "Generate fix" })).toBeVisible();
+    await page.getByRole("button", { name: "Generate fix" }).click();
+
+    await expect(page.getByText("No patch was offered.")).toBeVisible();
+    await expect(page.getByText(/never rewritten by ShipSafe/)).toBeVisible();
+    await expect(page.getByRole("link", { name: "Download patch" })).toHaveCount(0);
   });
 
   test("The report always offers the whole project, even with no fix yet", async ({

@@ -45,9 +45,13 @@ from typing import Any
 from .masking import REDACTED
 from .models import ScannerName
 from .paths import EXAMPLE, classify_path
-from .scanners.private_keys import KEY_RULES
-from .scanners.risky_code import SECRET_BEARING_RULES
-from .scanners.secrets import EXAMPLE_PLACEHOLDER_RULE, secret_values_in_line
+from .scanners.private_keys import KEY_RULES, key_blocks
+from .scanners.risky_code import QUOTED_VALUE, SECRET_BEARING_RULES
+from .scanners.secrets import (
+    EXAMPLE_PLACEHOLDER_RULE,
+    secret_values_in_line,
+    secret_values_in_text,
+)
 
 # The placeholder a real value in an example file is replaced with. It is one
 # of the values ShipSafe's own rules already recognise as a placeholder, so the
@@ -60,15 +64,24 @@ ROTATE_NOTICE = (
     "Change this password or key at its provider. It may still be in Git history."
 )
 
+# The one wording used whenever ShipSafe refuses to touch a private key block,
+# whether a key rule reported it or another rule landed on a key line.
+PRIVATE_KEY_REFUSAL = (
+    "A private key block is never rewritten by ShipSafe. Remove the key "
+    "from the file and rotate it where it came from."
+)
+
 # Only these languages are rewritten. Anything else is left to the reader,
 # because a rewrite ShipSafe cannot check is worse than no rewrite.
 PYTHON_SUFFIXES = frozenset({".py", ".pyi"})
 JAVASCRIPT_SUFFIXES = frozenset({".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"})
 
-# A plain assignment of a written-out value. Anything more complicated - a call,
-# a concatenation, a value inside a URL - is not rewritten.
+# A plain assignment of a written-out value, with or without a type annotation -
+# the risky-code rule reports both. Anything more complicated - a call, a
+# concatenation, a value inside a URL - is not rewritten.
 PYTHON_ASSIGNMENT = re.compile(
-    r"^(?P<indent>\s*)(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*=\s*"
+    r"^(?P<indent>\s*)(?P<name>[A-Za-z_][A-Za-z0-9_]*)"
+    r"(?P<annotation>\s*:\s*[^=]*?)?\s*=\s*"
     r"(?P<quote>[\"'])(?P<value>[^\"']*)(?P=quote)\s*$"
 )
 JAVASCRIPT_ASSIGNMENT = re.compile(
@@ -86,6 +99,9 @@ _IMPORT_OS = re.compile(r"^\s*(?:import\s+os\b|from\s+os\s+import\b)", re.MULTIL
 _FUTURE_IMPORT = re.compile(r"^\s*from\s+__future__\s+import\b")
 
 MAX_MANUAL_STEPS = 4
+# How many lines below the one a finding names are read to see whether its
+# value is written across several lines.
+MAX_CONTINUATION_LINES = 8
 
 
 def is_placeholder_finding(finding: dict[str, Any]) -> bool:
@@ -199,11 +215,71 @@ def _is_example_file(path: str) -> bool:
     return classify_path(path) == EXAMPLE
 
 
-def _holds_a_secret(line: str, path: str) -> bool:
-    return bool(secret_values_in_line(line, path))
+def _quoted_values(line: str) -> list[str]:
+    """Every non-empty quoted literal on one line."""
+    return [
+        match.group("value")
+        for match in QUOTED_VALUE.finditer(line)
+        if match.group("value")
+    ]
 
 
-def _value_is_the_whole_secret(value: str, line: str, path: str) -> bool:
+def _values_this_finding_is_about(line: str, path: str, rule: str) -> list[str]:
+    """The values on this line that this finding is about.
+
+    The secrets scanner recognises most of them. A risky-code signing-secret
+    rule also reports a written-out value the secrets scanner does not
+    recognise - a weak or non-random one - so for those rules the quoted
+    literals on the line count as well. Nothing here is printed, stored or
+    returned; the values are only ever compared.
+    """
+    values = list(secret_values_in_line(line, path))
+    if rule in SECRET_BEARING_RULES:
+        values.extend(_quoted_values(line))
+    return values
+
+
+def _holds_a_secret(line: str, path: str, rule: str) -> bool:
+    return bool(_values_this_finding_is_about(line, path, rule))
+
+
+def _value_is_written_across_lines(text: str, line_number: int) -> bool:
+    """True when the assignment on this line continues onto the lines below.
+
+    A value can be written as one string spread over several lines, so the line
+    the finding names can hold no complete literal of its own. Rewriting one
+    line of such a value would leave broken code, so it is refused - but with
+    wording that says what is really wrong.
+    """
+    lines = text.splitlines()
+    if not 1 <= line_number <= len(lines):
+        return False
+    statement = lines[line_number - 1]
+    depth = statement.count("(") - statement.count(")")
+    if depth <= 0 and not statement.rstrip().endswith("="):
+        return False
+    for following in lines[line_number : line_number + MAX_CONTINUATION_LINES]:
+        if _quoted_values(following):
+            return True
+        depth += following.count("(") - following.count(")")
+        if depth <= 0:
+            break
+    return False
+
+
+def _line_holds_key_material(text: str, line_number: int) -> bool:
+    """True when this line belongs to a private key block in the whole file.
+
+    A block spans lines and a key written in one string keeps its whole body on
+    the header's line, so the whole text is read rather than the one line.
+    """
+    return any(
+        block.line_number <= line_number <= block.end_line_number
+        for block in key_blocks(text)
+    )
+
+
+def _value_is_the_whole_secret(value: str, line: str, path: str, rule: str) -> bool:
     """True when the rewritten value is exactly what ShipSafe flagged.
 
     A line such as ``URL = "https://user:password@example.com/db"`` is a plain
@@ -211,7 +287,16 @@ def _value_is_the_whole_secret(value: str, line: str, path: str) -> bool:
     value with an environment read would throw the URL away, so such a line is
     refused instead.
     """
-    return value in secret_values_in_line(line, path)
+    recognised = secret_values_in_line(line, path)
+    if value in recognised:
+        return True
+    if rule not in SECRET_BEARING_RULES:
+        return False
+    if any(item and item != value and item in value for item in recognised):
+        # ShipSafe sees a narrower secret inside this value - a password inside
+        # a URL, say - so replacing the whole value would throw the rest away.
+        return False
+    return value in _quoted_values(line)
 
 
 def plan_secret_fix(finding: dict[str, Any], text: str) -> tuple[str, str, str]:
@@ -222,20 +307,29 @@ def plan_secret_fix(finding: dict[str, Any], text: str) -> tuple[str, str, str]:
     """
     path = str(finding.get("file", ""))
     line_number = int(finding.get("line", 0) or 0)
+    rule = str(finding.get("rule", ""))
     if not is_secret_finding(finding):
         raise SecretFixUnavailable("This finding is not a secret finding.")
     if is_key_finding(finding):
-        raise SecretFixUnavailable(
-            "A private key block is never rewritten by ShipSafe. Remove the key "
-            "from the file and rotate it where it came from."
-        )
+        raise SecretFixUnavailable(PRIVATE_KEY_REFUSAL)
     if is_placeholder_finding(finding):
         raise SecretFixUnavailable(
             "This value is only a placeholder in an example file, so there is "
             "nothing to fix."
         )
     line = _line_of(text, line_number)
-    if not _holds_a_secret(line, path):
+    if _line_holds_key_material(text, line_number):
+        # A signing-secret rule can land on a line that holds a key block. The
+        # key is still never rewritten, whatever rule reported the line.
+        raise SecretFixUnavailable(PRIVATE_KEY_REFUSAL)
+    if not _holds_a_secret(line, path, rule):
+        if rule in SECRET_BEARING_RULES and _value_is_written_across_lines(
+            text, line_number
+        ):
+            raise SecretFixUnavailable(
+                "This value is written across more than one line, so ShipSafe "
+                "will not rewrite it."
+            )
         raise SecretFixUnavailable(
             "The line this finding names no longer holds a value ShipSafe recognises."
         )
@@ -246,7 +340,7 @@ def plan_secret_fix(finding: dict[str, Any], text: str) -> tuple[str, str, str]:
             raise SecretFixUnavailable(
                 "This line is not a plain setting, so ShipSafe will not rewrite it."
             )
-        if not _value_is_the_whole_secret(match.group("value"), line, path):
+        if not _value_is_the_whole_secret(match.group("value"), line, path, rule):
             raise SecretFixUnavailable(
                 "Only part of this setting is the secret, so ShipSafe will not "
                 "rewrite it."
@@ -266,14 +360,16 @@ def plan_secret_fix(finding: dict[str, Any], text: str) -> tuple[str, str, str]:
             raise SecretFixUnavailable(
                 "This line is not a plain assignment, so ShipSafe will not rewrite it."
             )
-        if not _value_is_the_whole_secret(match.group("value"), line, path):
+        if not _value_is_the_whole_secret(match.group("value"), line, path, rule):
             raise SecretFixUnavailable(
                 "Only part of this value is the secret, so ShipSafe will not "
                 "rewrite the line."
             )
         variable = _env_name(match.group("name"))
+        annotation = match.group("annotation") or ""
         replacement = (
-            f"{match.group('indent')}{match.group('name')} = os.environ[\"{variable}\"]"
+            f"{match.group('indent')}{match.group('name')}{annotation} = "
+            f"os.environ[\"{variable}\"]"
         )
         new_text = _with_line(text, line_number, replacement)
         new_text = _ensure_python_os_import(new_text)
@@ -290,7 +386,7 @@ def plan_secret_fix(finding: dict[str, Any], text: str) -> tuple[str, str, str]:
             raise SecretFixUnavailable(
                 "This line is not a plain assignment, so ShipSafe will not rewrite it."
             )
-        if not _value_is_the_whole_secret(match.group("value"), line, path):
+        if not _value_is_the_whole_secret(match.group("value"), line, path, rule):
             raise SecretFixUnavailable(
                 "Only part of this value is the secret, so ShipSafe will not "
                 "rewrite the line."
@@ -343,6 +439,30 @@ def _ensure_python_os_import(text: str) -> str:
     return "\n".join(lines) + ("\n" if text.endswith("\n") else "")
 
 
+def _private_key_option(path: str, word: str) -> SecretFixOption:
+    """The one answer for a finding about a private key block.
+
+    A key is never rewritten by a rule and never shown to a model, so there is
+    no button that could only fail - only what to do by hand.
+    """
+    return SecretFixOption(
+        fixable=False,
+        kind="private-key",
+        reason=(
+            "ShipSafe never rewrites a private key block, so there is no "
+            "button here that could only fail."
+        ),
+        word=word,
+        manual_steps=[
+            ROTATE_NOTICE,
+            f"Remove the key block from {path}.",
+            "Make a new key where the old one came from and keep it outside "
+            "the project, in an environment setting or a secret store.",
+            "Add the key file to .gitignore.",
+        ],
+    )
+
+
 def secret_fix_option(finding: dict[str, Any], text: str | None) -> SecretFixOption:
     """Whether this finding can be fixed by a rule, and the manual steps if not."""
     path = str(finding.get("file", ""))
@@ -351,22 +471,13 @@ def secret_fix_option(finding: dict[str, Any], text: str | None) -> SecretFixOpt
     if not is_secret_finding(finding):
         return SecretFixOption(fixable=True, word=word)
     if is_key_finding(finding):
-        return SecretFixOption(
-            fixable=False,
-            kind="private-key",
-            reason=(
-                "ShipSafe never rewrites a private key block, so there is no "
-                "button here that could only fail."
-            ),
-            word=word,
-            manual_steps=[
-                ROTATE_NOTICE,
-                f"Remove the key block from {path}.",
-                "Make a new key where the old one came from and keep it outside "
-                "the project, in an environment setting or a secret store.",
-                "Add the key file to .gitignore.",
-            ],
-        )
+        return _private_key_option(path, word)
+    if text is not None and _line_holds_key_material(
+        text, int(finding.get("line", 0) or 0)
+    ):
+        # Another rule reported a line that holds a key block. The key is still
+        # never rewritten and never shown to a model, so no button is offered.
+        return _private_key_option(path, word)
     if is_placeholder_finding(finding):
         return SecretFixOption(
             fixable=False,
@@ -396,6 +507,26 @@ def secret_fix_option(finding: dict[str, Any], text: str | None) -> SecretFixOpt
     return SecretFixOption(fixable=True, kind=kind, word=word)
 
 
+def secrets_to_mask(finding: dict[str, Any], text: str) -> list[str]:
+    """Every value that must never appear in a diff for this finding.
+
+    The secrets scanner's own view of the file comes first, key material
+    included. A risky-code signing-secret rule also reports a written-out value
+    the secrets scanner does not recognise, so the quoted literals on that
+    finding's line are added. The result is only ever used to mask a diff; the
+    values are never printed, stored or returned.
+    """
+    path = str(finding.get("file", ""))
+    rule = str(finding.get("rule", ""))
+    values = list(secret_values_in_text(text, path))
+    if rule in SECRET_BEARING_RULES:
+        line_number = int(finding.get("line", 0) or 0)
+        lines = text.splitlines()
+        if 1 <= line_number <= len(lines):
+            values.extend(_quoted_values(lines[line_number - 1]))
+    return values
+
+
 def mask_diff(diff: str, secrets: list[str]) -> str:
     """The diff with every secret value replaced, so it can be shown on screen."""
     masked = diff
@@ -417,4 +548,5 @@ __all__ = [
     "plan_secret_fix",
     "secret_fix_option",
     "secret_word",
+    "secrets_to_mask",
 ]

@@ -68,6 +68,7 @@ from .secret_fix import (
     mask_diff,
     plan_secret_fix,
     secret_word,
+    secrets_to_mask,
 )
 
 logger = logging.getLogger("shipsafe.agent")
@@ -876,7 +877,7 @@ def _rule_based_secret_fix(
         label=PASSED_LABEL,
         # The real change is never offered as a downloadable patch, because a
         # patch shows the line it removes and that line holds the value.
-        diff=mask_diff(diff, _secrets_in(original, path)),
+        diff=mask_diff(diff, secrets_to_mask(finding, original)),
         fix_id="",
         file=path,
         notes=[note],

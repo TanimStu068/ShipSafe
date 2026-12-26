@@ -21,6 +21,8 @@ words about a finding that ShipSafe already stored.
 
 from __future__ import annotations
 
+import logging
+import time
 from typing import Any, Protocol
 
 from .config import GeminiSettings
@@ -36,6 +38,17 @@ DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 # One request only. A retry loop would spend a reader's wait on a quota that
 # is already exhausted, so a rate limit is reported instead of retried.
 DEFAULT_TIMEOUT_MS = 20_000
+
+# Google's own answer to a model that is busy is 503 UNAVAILABLE with the words
+# "high demand", and it says the spike is temporary. Retrying once or twice with
+# a short wait is what turns that into an answer; a request that keeps failing
+# is still reported as a failure rather than retried forever.
+MAX_ATTEMPTS = 3
+RETRY_WAIT_SECONDS = 2.0
+# Only a busy model is retried. A rate limit is a quota that is already spent, a
+# refused request will be refused again, and an unusable reply will not become
+# usable - so none of those is worth a reader's wait.
+RETRYABLE_STATUS_CODES = frozenset({500, 502, 503, 504})
 
 FUNCTION_NAME = "record_answer"
 
@@ -60,10 +73,19 @@ UNREACHABLE_MESSAGE = (
     "Gemini could not be reached, so no model text was produced. "
     "Check the server's network connection, or read ShipSafe's own built-in text."
 )
+# The model answered, but it was too busy to answer now. That is a different
+# problem from an unreachable server, so it says so rather than blaming the
+# reader's network.
+BUSY_MESSAGE = (
+    "Gemini is busy right now, so no model text was produced. "
+    "Try again in a moment, or read ShipSafe's own built-in text."
+)
 REFUSED_MESSAGE = (
     "Gemini refused the request. Check that GEMINI_API_KEY is valid and that "
     "GEMINI_MODEL names a model your project can use."
 )
+
+logger = logging.getLogger("shipsafe.gemini")
 
 
 class StructuredModel(Protocol):
@@ -132,29 +154,48 @@ class GeminiModel:
         from google.genai import errors as genai_errors
         from google.genai import types
 
-        config = types.GenerateContentConfig(
-            system_instruction=system,
-            temperature=0,
-            tools=[types.Tool(function_declarations=[_function_declaration(schema)])],
-            tool_config=types.ToolConfig(
-                function_calling_config=types.FunctionCallingConfig(
-                    mode=types.FunctionCallingConfigMode.ANY,
-                    allowed_function_names=[FUNCTION_NAME],
-                )
-            ),
-            http_options=types.HttpOptions(timeout=timeout_ms),
-        )
         client = self._client_for_call()
         try:
-            response = client.models.generate_content(
-                model=self._settings.model, contents=user, config=config
-            )
-        except genai_errors.ClientError as error:
-            raise GeminiUnavailable(_client_error_message(error)) from None
-        except genai_errors.ServerError:
-            raise GeminiUnavailable(UNREACHABLE_MESSAGE) from None
-        except Exception as error:  # noqa: BLE001 - classified below, never shown raw
-            raise GeminiUnavailable(_other_error_message(error)) from None
+            for attempt in range(1, MAX_ATTEMPTS + 1):
+                config = types.GenerateContentConfig(
+                    system_instruction=system,
+                    temperature=0,
+                    tools=[
+                        types.Tool(function_declarations=[_function_declaration(schema)])
+                    ],
+                    tool_config=types.ToolConfig(
+                        function_calling_config=types.FunctionCallingConfig(
+                            mode=types.FunctionCallingConfigMode.ANY,
+                            allowed_function_names=[FUNCTION_NAME],
+                        )
+                    ),
+                    http_options=types.HttpOptions(timeout=timeout_ms),
+                )
+                try:
+                    response = client.models.generate_content(
+                        model=self._settings.model, contents=user, config=config
+                    )
+                except genai_errors.ClientError as error:
+                    raise GeminiUnavailable(_client_error_message(error)) from None
+                except genai_errors.ServerError as error:
+                    code = getattr(error, "code", None)
+                    if code in RETRYABLE_STATUS_CODES and attempt < MAX_ATTEMPTS:
+                        # Only Google's own status code is logged. The key and
+                        # the request never are.
+                        logger.warning(
+                            "Gemini answered %s; attempt %s of %s",
+                            code,
+                            attempt,
+                            MAX_ATTEMPTS,
+                        )
+                        time.sleep(RETRY_WAIT_SECONDS)
+                        continue
+                    raise GeminiUnavailable(_server_error_message(error)) from None
+                except Exception as error:  # noqa: BLE001 - classified below, never shown raw
+                    raise GeminiUnavailable(_other_error_message(error)) from None
+                return _answer_from_response(response)
+            # The loop only ends by returning or raising, so this is unreachable.
+            raise GeminiUnavailable(BUSY_MESSAGE)  # pragma: no cover
         finally:
             # The SDK closes a client as soon as nothing refers to it, which
             # would close the connection mid-request. The client built here is
@@ -164,7 +205,6 @@ class GeminiModel:
                 close = getattr(client, "close", None)
                 if callable(close):
                     close()
-        return _answer_from_response(response)
 
 
 def _client_error_message(error: Any) -> str:
@@ -173,6 +213,20 @@ def _client_error_message(error: Any) -> str:
         return RATE_LIMIT_MESSAGE
     if code in (400, 401, 403, 404):
         return REFUSED_MESSAGE
+    return UNREACHABLE_MESSAGE
+
+
+def _server_error_message(error: Any) -> str:
+    """The message for a 5xx answer from Gemini.
+
+    A 503 carrying Google's own words about demand is the model being busy,
+    which a reader can wait out. Anything else on the server's side is treated
+    as Gemini being unreachable.
+    """
+    code = getattr(error, "code", None)
+    detail = str(getattr(error, "message", "") or error).lower()
+    if code == 503 and ("demand" in detail or "unavailable" in detail):
+        return BUSY_MESSAGE
     return UNREACHABLE_MESSAGE
 
 
@@ -208,9 +262,11 @@ def _answer_from_response(response: Any) -> dict[str, Any]:
 
 
 __all__ = [
+    "BUSY_MESSAGE",
     "DEFAULT_GEMINI_MODEL",
     "DEFAULT_TIMEOUT_MS",
     "FUNCTION_NAME",
+    "MAX_ATTEMPTS",
     "GeminiModel",
     "GeminiSettings",
     "GeminiUnavailable",

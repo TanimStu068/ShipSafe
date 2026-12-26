@@ -68,6 +68,7 @@ from .secret_fix import (
     is_secret_finding as _is_secret_finding,
     mask_diff,
     plan_secret_fix,
+    secrets_to_mask,
 )
 
 logger = logging.getLogger("shipsafe.fixes")
@@ -1131,7 +1132,7 @@ def generate_fix(
         return rejected(str(error), source, path)
 
     original_lines = len(_lines(text))
-    secrets = _secrets_in(text, path)
+    secrets = secrets_to_mask(finding, text)
     is_secret_finding = _is_secret_finding(finding)
     secret_note = ""
     try:

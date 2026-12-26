@@ -38,7 +38,7 @@ from app.secret_fix import (
     secret_word,
 )
 from conftest import TEST_PASSWORD
-from key_material import generated_key, key_body_lines
+from key_material import generated_key, key_body_lines, key_in_one_string
 
 # Values used only in tests. They are fake and are never valid credentials.
 REAL_LOOKING = "Ab3Cd9Ef2Gh8Ij1Kl5Mn7Op4Qr6St8"
@@ -305,6 +305,129 @@ def test_a_labelled_placeholder_is_refused_by_the_rule() -> None:
     with pytest.raises(SecretFixUnavailable):
         plan_secret_fix(finding, tree.files[0].text)
 
+
+# --- a signing-secret rule reports values the secrets scanner does not -------
+
+
+def _signing_finding(text: str, path: str, rule: str):
+    """The risky-code signing-secret finding on ``text``."""
+    tree = tree_with({path: text})
+    matches = [item for item in run_scanners(tree).findings if item.rule == rule]
+    assert matches, f"{rule} must report {path}"
+    return tree, record_of(matches[0])
+
+
+def test_a_weak_signing_secret_is_no_longer_refused_as_unrecognised() -> None:
+    """The value is not random, so the secrets scanner does not see it - but the
+    risky-code rule does, and the rule can rewrite it."""
+    tree, finding = _signing_finding(
+        'SIGNING_KEY = "not-random-at-all"\n',
+        "app/config.py",
+        "python-hardcoded-signing-secret",
+    )
+
+    option = secret_fix_option(finding, tree.files[0].text)
+    result = generate_fix(finding, tree, settings=NO_MODEL, store=FixStore())
+
+    assert option.fixable is True
+    assert "no longer holds" not in option.reason
+    assert result.status == STATUS_PASSED
+    assert result.secret_fix is True
+    # Nothing that leaves ShipSafe carries the value. The applied diff is the
+    # internal copy used to build the fixed ZIP, and it is never serialised.
+    assert "not-random-at-all" not in json.dumps(result.as_dict())
+    assert "not-random-at-all" not in result.diff
+    assert "applied_diff" not in result.as_dict()
+    assert result.fix_id == ""
+
+
+def test_an_annotated_signing_secret_is_rewritten_by_rule() -> None:
+    tree, finding = _signing_finding(
+        'SIGNING_KEY: str = "abcdefghijkl"\n',
+        "app/config.py",
+        "python-hardcoded-signing-secret",
+    )
+
+    result = generate_fix(finding, tree, settings=NO_MODEL, store=FixStore())
+
+    assert result.status == STATUS_PASSED
+    assert 'SIGNING_KEY: str = os.environ["SIGNING_KEY"]' in result.applied_diff
+    assert "abcdefghijkl" not in json.dumps(result.as_dict())
+
+
+def test_a_javascript_signing_secret_is_rewritten_by_rule() -> None:
+    tree, finding = _signing_finding(
+        'const SIGNING_KEY = "abcdefghijkl";\n',
+        "app/config.js",
+        "js-hardcoded-signing-secret",
+    )
+
+    result = generate_fix(finding, tree, settings=NO_MODEL, store=FixStore())
+
+    assert result.status == STATUS_PASSED
+    assert 'const SIGNING_KEY = process.env.SIGNING_KEY;' in result.applied_diff
+    assert "abcdefghijkl" not in json.dumps(result.as_dict())
+
+
+def test_a_signing_secret_inside_a_larger_expression_is_still_refused() -> None:
+    """Only part of the expression is the secret, so rewriting the line would
+    throw the rest away."""
+    tree, finding = _signing_finding(
+        'SECRET_VALUE = "abcdefgh" + "ijklmnop"\n',
+        "app/config.py",
+        "python-hardcoded-signing-secret",
+    )
+
+    option = secret_fix_option(finding, tree.files[0].text)
+
+    assert option.fixable is False
+    assert "plain assignment" in option.reason
+    assert option.manual_steps
+
+
+def test_a_signing_secret_rule_on_a_key_line_never_rewrites_the_key() -> None:
+    """A header constant is a plain assignment, and it is still never rewritten
+    because the line holds a private key block."""
+    text = 'PRIVATE_KEY_HEADER = "-----BEGIN PRIVATE KEY-----"\n'
+    tree, finding = _signing_finding(
+        text, "app/keys.py", "python-hardcoded-signing-secret"
+    )
+
+    option = secret_fix_option(finding, text)
+    result = generate_fix(finding, tree, settings=NO_MODEL, store=FixStore())
+
+    assert option.fixable is False
+    assert option.kind == "private-key"
+    assert "private key" in option.reason.lower()
+    assert result.status == STATUS_REJECTED
+    assert result.diff == ""
+    assert tree.files[0].text == text
+
+
+def test_a_signing_secret_rule_on_a_one_string_key_is_refused() -> None:
+    pem = generated_key()
+    text = 'SIGNING_KEY = "' + key_in_one_string(pem) + '"\n'
+    tree = tree_with({"app/keys.py": text})
+    for finding in run_scanners(tree).findings:
+        record = record_of(finding)
+        option = secret_fix_option(record, text)
+        result = generate_fix(record, tree, settings=NO_MODEL, store=FixStore())
+        assert option.fixable is False, finding.rule
+        assert result.status == STATUS_REJECTED, finding.rule
+        assert result.diff == ""
+    assert tree.files[0].text == text
+
+
+def test_no_signing_secret_value_reaches_the_endpoint(logged_in: TestClient) -> None:
+    report = scan_zip(logged_in, {"app/config.py": 'SIGNING_KEY = "not-random-at-all"\n'})
+    finding = report["findings"][0]
+    option = logged_in.get(f"/api/findings/{finding['id']}/fix-option").json()
+    started = logged_in.post(f"/api/findings/{finding['id']}/agent")
+    assert started.status_code == 202, started.text
+    job = _wait_for_job(logged_in, started.json()["job_id"])
+
+    assert job["result"]["status"] == STATUS_PASSED
+    assert "not-random-at-all" not in json.dumps([report, option, job])
 
 def test_a_labelled_placeholder_is_never_rewritten_by_generate_fix() -> None:
     tree = tree_with({".env.example": "GRAFANA_ADMIN_PASSWORD=change-me\n"})

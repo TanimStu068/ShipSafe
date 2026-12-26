@@ -90,6 +90,33 @@ export function mixedZip(): Buffer {
   });
 }
 
+/**
+ * A ZIP with one weak signing secret: a value the risky-code rule reports and
+ * the secrets scanner does not recognise, because it is not random.
+ */
+export function signingSecretZip(): Buffer {
+  return zipBuffer({
+    "app/config.py": 'SIGNING_KEY = "not-random-at-all"\n',
+  });
+}
+
+/** A ZIP whose signing secret is only part of a larger expression. */
+export function partialSecretZip(): Buffer {
+  return zipBuffer({
+    "app/config.py": 'SECRET_VALUE = "abcdefgh" + "ijklmnop"\n',
+  });
+}
+
+/**
+ * A ZIP whose only finding is a private key header written as a constant. The
+ * body is a placeholder, so no key material exists in this file.
+ */
+export function keyHeaderZip(): Buffer {
+  return zipBuffer({
+    "app/keys.py": 'PRIVATE_KEY_HEADER = "-----BEGIN PRIVATE KEY-----"\n',
+  });
+}
+
 /** True when the page is wider than the viewport, which would be a layout bug. */
 export async function hasHorizontalOverflow(page: Page): Promise<boolean> {
   return page.evaluate(

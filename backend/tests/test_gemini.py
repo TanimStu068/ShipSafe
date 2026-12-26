@@ -27,10 +27,12 @@ from app.ai import (
 from app.config import GeminiSettings, load_gemini_settings
 from app.fixes import FIX_SCHEMA, plan_code_fix
 from app.gemini import (
+    BUSY_MESSAGE,
     DEFAULT_GEMINI_MODEL,
     DEFAULT_TIMEOUT_MS,
     FUNCTION_NAME,
     INVALID_REPLY_MESSAGE,
+    MAX_ATTEMPTS,
     RATE_LIMIT_MESSAGE,
     REFUSED_MESSAGE,
     TIMEOUT_MESSAGE,
@@ -286,6 +288,93 @@ def test_a_server_error_becomes_the_unreachable_message() -> None:
             system="s", user="u", schema=EXPLANATION_SCHEMA, timeout_ms=1000
         )
     assert str(raised.value) == UNREACHABLE_MESSAGE
+
+
+def busy_error() -> Exception:
+    """Google's own answer to a model that is too busy to answer now."""
+    from google.genai import errors
+
+    return errors.ServerError(
+        503,
+        {
+            "error": {
+                "code": 503,
+                "message": (
+                    "This model is currently experiencing high demand. Spikes in "
+                    "demand are usually temporary. Please try again later."
+                ),
+                "status": "UNAVAILABLE",
+            }
+        },
+    )
+
+
+def test_a_busy_model_is_asked_again_and_the_second_answer_is_used(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Google says the spike is temporary, so a busy answer is retried."""
+    monkeypatch.setattr("app.gemini.time.sleep", lambda _seconds: None)
+
+    class BusyThenGood(FakeModels):
+        def generate_content(self, *, model: str, contents: Any, config: Any) -> Any:
+            self.calls.append({"model": model, "contents": contents, "config": config})
+            if len(self.calls) == 1:
+                raise busy_error()
+            return good_answer()
+
+    models = BusyThenGood()
+    answer = GeminiModel(settings(), client=FakeClient(models)).request(
+        system="s", user="u", schema=EXPLANATION_SCHEMA, timeout_ms=1000
+    )
+
+    assert answer["title"] == "A command is run through a shell"
+    assert len(models.calls) == 2
+
+
+def test_a_model_that_stays_busy_says_so_rather_than_blaming_the_network(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("app.gemini.time.sleep", lambda _seconds: None)
+    client, models = client_for(error=busy_error())
+
+    with pytest.raises(GeminiUnavailable) as raised:
+        GeminiModel(settings(), client=client).request(
+            system="s", user="u", schema=EXPLANATION_SCHEMA, timeout_ms=1000
+        )
+
+    assert str(raised.value) == BUSY_MESSAGE
+    assert "network" not in str(raised.value)
+    # A request that keeps failing is reported, never retried forever.
+    assert len(models.calls) == MAX_ATTEMPTS
+
+
+def test_a_rate_limit_is_never_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A quota that is already spent would only be spent again."""
+    monkeypatch.setattr("app.gemini.time.sleep", lambda _seconds: None)
+    client, models = client_for(error=sdk_error(429))
+
+    with pytest.raises(GeminiUnavailable) as raised:
+        GeminiModel(settings(), client=client).request(
+            system="s", user="u", schema=EXPLANATION_SCHEMA, timeout_ms=1000
+        )
+
+    assert str(raised.value) == RATE_LIMIT_MESSAGE
+    assert len(models.calls) == 1
+
+
+def test_a_busy_model_still_falls_back_to_shipsafes_own_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("app.gemini.time.sleep", lambda _seconds: None)
+    client, _ = client_for(error=busy_error())
+
+    result = explain_finding(
+        finding(), "en", gemini=settings(), model=GeminiModel(settings(), client)
+    )
+
+    assert result.source == SOURCE_BUILTIN
+    assert result.notice == BUSY_MESSAGE
+    assert result.why
 
 
 @pytest.mark.parametrize(
