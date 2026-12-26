@@ -179,12 +179,21 @@ class ScanStore:
         return _scan_dict(row, finding_rows)
 
     def list_history(self, limit: int = 50) -> list[dict[str, object]]:
+        """The most recent scans first.
+
+        ``created_at`` is stored to the second, so two scans made in the same
+        second would otherwise come back in an arbitrary order and "the scan
+        before this one" could turn out to be the newer one. ``rowid`` breaks
+        that tie in insertion order.
+        """
         with self._lock:
             rows = self._connection.execute(
                 """
                 SELECT s.*, COUNT(f.id) AS finding_count
                 FROM scans s LEFT JOIN findings f ON f.scan_id = s.id
-                GROUP BY s.id ORDER BY s.created_at DESC LIMIT ?
+                GROUP BY s.id
+                ORDER BY s.created_at DESC, s.rowid DESC
+                LIMIT ?
                 """,
                 (limit,),
             ).fetchall()
@@ -234,7 +243,8 @@ class ScanStore:
                        COUNT(*) AS total, COUNT(DISTINCT f.scan_id) AS scans
                 FROM findings f
                 WHERE f.scan_id IN (
-                    SELECT id FROM scans ORDER BY created_at DESC LIMIT ?
+                    SELECT id FROM scans
+                    ORDER BY created_at DESC, rowid DESC LIMIT ?
                 )
                 GROUP BY f.rule, f.scanner, f.severity
                 ORDER BY total DESC, rule ASC
