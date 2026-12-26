@@ -117,6 +117,15 @@ def test_two_patches_that_change_the_same_lines_are_refused() -> None:
         apply_patches_to_text(text, [parse_patch(first), parse_patch(second)])
 
 
+def test_a_hunk_that_changes_two_separate_lines_keeps_the_line_between_them() -> None:
+    """A context line inside one hunk is part of the region it replaces."""
+    text = "one = 1\ntwo = 2\nthree = 3\nfour = 4\nfive = 5\n"
+    changed = "one = 11\ntwo = 2\nthree = 33\nfour = 4\nfive = 5\n"
+    diff = _unified_diff("app/x.py", text, changed)
+
+    assert apply_patches_to_text(text, [parse_patch(diff)]) == changed
+
+
 def test_no_patches_leaves_the_text_exactly_as_it_was() -> None:
     assert apply_patches_to_text(OLD, []) == OLD
 

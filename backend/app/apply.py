@@ -379,8 +379,19 @@ def _net_edit(hunk: Hunk) -> tuple[int, int, list[str]]:
     while last > first and hunk.lines[last - 1][:1] == " ":
         last -= 1
     changed = hunk.lines[first:last]
-    removed = sum(1 for line in changed if line[:1] in {" ", "-"})
-    added = [line[1:] for line in changed if line[:1] == "+"]
+    removed = 0
+    added: list[str] = []
+    for line in changed:
+        marker, body = line[:1], line[1:]
+        if marker == "+":
+            added.append(body)
+        else:
+            # A context line between two changes of one hunk is part of the
+            # region this edit replaces, so it has to be carried over or the
+            # lines between the changes would be dropped from the result.
+            removed += 1
+            if marker == " ":
+                added.append(body)
     return hunk.old_start - 1 + first, removed, added
 
 

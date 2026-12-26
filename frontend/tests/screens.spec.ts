@@ -448,7 +448,9 @@ test.describe("ShipSafe screens", () => {
     await expect(page.getByRole("heading", { name: "Fix with Puku" })).toBeVisible();
   });
 
-  test("Fix with AI shows each step live and then the final diff", async ({ page }) => {
+  test("Fix with AI shows one status while it runs and then the final diff", async ({
+    page,
+  }) => {
     const diff = [
       "--- a/app/report.py",
       "+++ b/app/report.py",
@@ -512,9 +514,12 @@ test.describe("ShipSafe screens", () => {
     await scanAndOpenReport(page, riskyZip());
     await page.getByRole("button", { name: "Fix with AI" }).first().click();
 
-    const steps = page.getByRole("list", { name: "Fix agent steps" }).first();
-    await expect(steps).toContainText("Read app/report.py with secrets masked.");
-    await expect(steps).toContainText("Attempt 1: proposed an edit.");
+    // One status while the job runs. The agent's own steps are not listed, so
+    // the same refusal is never shown three times.
+    await expect(page.getByRole("list", { name: "Fix agent steps" })).toHaveCount(0);
+    await expect(page.getByRole("status").first()).toContainText(
+      /Working on ShipSafe's copy|Checking the change/,
+    );
     await expect(
       page.getByText("Passed rescan - review and test before using").first(),
     ).toBeVisible();
@@ -580,7 +585,9 @@ test.describe("ShipSafe screens", () => {
     await scanAndOpenReport(page, riskyZip());
     await page.getByRole("button", { name: "Fix with AI" }).first().click();
 
+    // One message, not one per attempt.
     await expect(page.getByText("No patch was offered.").first()).toBeVisible();
+    await expect(page.getByText("No patch was offered.")).toHaveCount(1);
     await expect(
       page.getByText("The agent used all 3 attempts without a change that passed its rescan."),
     ).toBeVisible();

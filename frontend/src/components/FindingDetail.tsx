@@ -12,6 +12,7 @@ import {
   type Language,
 } from "../api";
 import { copyText } from "../clipboard";
+import { extraNotes } from "../notes";
 import { FixAgent } from "./FixAgent";
 import { snippetCode } from "../snippet";
 import { Alert, Button, CodeText, Heading, Icon, Panel } from "./ui";
@@ -377,8 +378,9 @@ export function FindingDetail({
           parses and nothing new appeared.
         </p>
         <p className="ss-body-2">
-          A fix here is a patch, not a change to your project, so the counts at
-          the top of the report stay the same until you apply it and scan again.
+          A fix here is a change to ShipSafe's copy, not to your project, so the
+          counts at the top of the report stay the same until you apply it and
+          scan again.
         </p>
         <FixAgent
           findingId={findingId}
@@ -432,7 +434,7 @@ export function FindingDetail({
           <div role="alert" className="ss-state">
             <p style={{ color: "var(--ss-amber)" }}>No patch was offered.</p>
             <p className="ss-body-2">{fix.reason}</p>
-            {fix.notes.map((note) => (
+            {extraNotes(fix).map((note) => (
               <p key={note} className="ss-body-2">
                 {note}
               </p>
@@ -443,24 +445,41 @@ export function FindingDetail({
           <div className="ss-state w-full">
             <p style={{ color: "var(--ss-green)", fontWeight: 600 }}>{fix.label}</p>
             <p className="ss-body-2">
-              {fix.source === "rule"
+              {fix.secret_fix
+                ? "Written by ShipSafe's own rule on a copy. No model was asked, so nothing was sent anywhere."
+                : fix.source === "rule"
                 ? "Written by ShipSafe's own rule, not by a model."
                 : "Written by the model you configured, then checked by ShipSafe's scanners."}
             </p>
-            {fix.notes.map((note) => (
+            {extraNotes(fix).map((note) => (
               <p key={note} className="ss-body-2">
                 {note}
               </p>
             ))}
             <CodeText>{fix.diff}</CodeText>
-            <a className="ss-btn ss-btn-quiet" href={fix.patch_url} download>
-              <Icon name="download" />
-              Download patch
-            </a>
-            <p className="ss-help">
-              Apply it with <span className="ss-mono">git apply</span>, then read
-              the change and test it yourself.
-            </p>
+            {fix.rotate_notice && (
+              <p role="note" className="ss-alert ss-alert-amber">
+                {fix.rotate_notice}
+              </p>
+            )}
+            {fix.patch_url ? (
+              <>
+                <a className="ss-btn ss-btn-quiet" href={fix.patch_url} download>
+                  <Icon name="download" />
+                  Download patch
+                </a>
+                <p className="ss-help">
+                  Apply it with <span className="ss-mono">git apply</span>, then read
+                  the change and test it yourself.
+                </p>
+              </>
+            ) : (
+              <p className="ss-help">
+                The change is in the fixed ZIP and in the project download on the
+                report. It is not offered as a patch, because a patch shows the
+                line it removes and that line holds the secret.
+              </p>
+            )}
           </div>
         )}
       </Panel>

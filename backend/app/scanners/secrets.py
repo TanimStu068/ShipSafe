@@ -19,6 +19,7 @@ from pathlib import Path
 
 from ..masking import mask_snippet
 from ..models import Finding, ScannerName, ScannerCoverage, Severity, make_fingerprint
+from ..paths import EXAMPLE, classify_path
 
 MAX_LINE_LENGTH = 4000
 MIN_RANDOM_SECRET_LENGTH = 20
@@ -168,6 +169,180 @@ PLACEHOLDER_VALUES = frozenset(
     }
 )
 
+# An example file is written to be copied and filled in, so a value there that
+# only says "put yours here" is not a leaked secret. This list is deliberately
+# wider than the one used everywhere else, and it is only ever consulted for a
+# file the path classifier calls an example. A value that looks like a real
+# credential in an example file is still reported as high.
+EXAMPLE_PLACEHOLDER_VALUES = frozenset(
+    {
+        "changeme",
+        "change-me",
+        "change_me",
+        "change-me-here",
+        "change_me_here",
+        "changethis",
+        "change-this",
+        "change_this",
+        "example",
+        "example-value",
+        "example_value",
+        "yourpassword",
+        "your_password",
+        "your-password",
+        "your-password-here",
+        "your_password_here",
+        "yourpass",
+        "yourtoken",
+        "your-token",
+        "your_token",
+        "your-token-here",
+        "your_token_here",
+        "yourkey",
+        "your-key",
+        "your_key",
+        "your-key-here",
+        "your_key_here",
+        "your-secret",
+        "your_secret",
+        "your-secret-here",
+        "your_secret_here",
+        "password",
+        "secret",
+        "token",
+        "key",
+        "placeholder",
+        "dummy",
+        "sample",
+        "todo",
+        "tbd",
+        "none",
+        "null",
+        "unset",
+        "notset",
+        "n/a",
+        "na",
+        "replace",
+        "replaceme",
+        "replace-me",
+        "replace_me",
+        "replace-me-here",
+        "replace_me_here",
+        "insert",
+        "insert-here",
+        "insert_here",
+        "put-here",
+        "put_here",
+        "fill-in",
+        "fill_in",
+        "fillme",
+        "fill-me",
+        "fill_me",
+        "xxx",
+        "xxxx",
+        "xxxxx",
+        "xxxxxxxx",
+        "true",
+        "false",
+    }
+)
+
+# The label an example placeholder carries instead of a leaked-secret rule.
+EXAMPLE_PLACEHOLDER_RULE = "example-placeholder"
+
+# Words that may make up an obvious placeholder. A value only counts as one
+# when every word in it comes from these two sets and at least one of them is
+# a marker, so a real-looking value that merely starts with the word "change"
+# or "replace" is never downgraded.
+_PLACEHOLDER_MARKERS = frozenset(
+    {
+        "your",
+        "put",
+        "insert",
+        "fill",
+        "replace",
+        "change",
+        "set",
+        "add",
+        "todo",
+        "tbd",
+        "placeholder",
+        "example",
+        "sample",
+        "dummy",
+        "fake",
+        "unset",
+        "empty",
+        "blank",
+    }
+)
+_PLACEHOLDER_FILLER = frozenset(
+    {
+        "me",
+        "in",
+        "the",
+        "a",
+        "an",
+        "this",
+        "that",
+        "my",
+        "of",
+        "to",
+        "with",
+        "for",
+        "and",
+        "or",
+        "here",
+        "there",
+        "it",
+        "one",
+        "some",
+        "any",
+        "no",
+        "not",
+        "value",
+        "values",
+        "secret",
+        "secrets",
+        "password",
+        "passwd",
+        "pwd",
+        "token",
+        "tokens",
+        "key",
+        "keys",
+        "apikey",
+        "auth",
+        "credential",
+        "credentials",
+        "default",
+        "string",
+        "changeme",
+        "replaceme",
+        "fillme",
+        "notset",
+        "none",
+        "null",
+        "true",
+        "false",
+        "na",
+        "x",
+        "xx",
+        "xxx",
+        "xxxx",
+        "xxxxxxxx",
+        "0",
+        "1",
+        "123",
+        "1234",
+        "12345",
+        "123456",
+        "12345678",
+        "0000",
+        "00000000",
+    }
+)
+
 CODE_EXTENSIONS = frozenset(
     {".py", ".js", ".jsx", ".ts", ".tsx", ".rb", ".php", ".go", ".java", ".cs", ".sh", ".env"}
 )
@@ -189,7 +364,10 @@ def secret_values_in_line(line: str, path: str = "") -> list[str]:
     hard-coded signing key that is also risky code - so the values must be
     masked in that scanner's snippet too.
     """
-    return [candidate.secret for candidate in _scan_line(line, _is_env_file(path))]
+    return [
+        candidate.secret
+        for candidate in _scan_line(line, _is_env_file(path), _is_example_file(path))
+    ]
 
 
 def secret_candidates_in_line(line: str, path: str = "") -> list[SecretCandidate]:
@@ -199,7 +377,7 @@ def secret_candidates_in_line(line: str, path: str = "") -> list[SecretCandidate
     which has to know whether a secret seen in an old commit is still present
     in the code today; the value is compared and then dropped.
     """
-    return _scan_line(line, _is_env_file(path))
+    return _scan_line(line, _is_env_file(path), _is_example_file(path))
 
 
 def scan_secrets(
@@ -226,6 +404,7 @@ def _scan_file(
             coverage.unchecked_files.add(path)
         return []
     is_env_file = _is_env_file(path)
+    is_example = _is_example_file(path)
     findings: list[Finding] = []
     complete = True
     for line_number, line in enumerate(text.splitlines(), start=1):
@@ -234,7 +413,7 @@ def _scan_file(
             # completely and a finding here cannot be confirmed as fixed.
             complete = False
             continue
-        candidates = _scan_line(line, is_env_file)
+        candidates = _scan_line(line, is_env_file, is_example)
         if not candidates:
             continue
         # Every secret on the line is masked in every finding for that line.
@@ -283,7 +462,14 @@ def _is_env_file(path: str) -> bool:
     return name == ".env" or name.startswith(".env.") or name.endswith(".env")
 
 
-def _scan_line(line: str, is_env_file: bool) -> list[SecretCandidate]:
+def _is_example_file(path: str) -> bool:
+    """True when the path classifier calls this file example data."""
+    return classify_path(path) == EXAMPLE
+
+
+def _scan_line(
+    line: str, is_env_file: bool, is_example: bool = False
+) -> list[SecretCandidate]:
     stripped = line.strip()
     if not stripped or stripped.startswith("#"):
         return []
@@ -293,7 +479,9 @@ def _scan_line(line: str, is_env_file: bool) -> list[SecretCandidate]:
     for rule, severity, pattern in COMPILED_PATTERNS:
         for match in pattern.finditer(line):
             secret = match.group(1) if match.groups() else match.group(0)
-            if _is_placeholder(secret) or any(secret in claimed for claimed in claimed):
+            if _drops_placeholder(secret, is_example) or any(
+                secret in claimed for claimed in claimed
+            ):
                 continue
             claimed.append(secret)
             candidates.append(
@@ -310,7 +498,11 @@ def _scan_line(line: str, is_env_file: bool) -> list[SecretCandidate]:
         env_match = ENV_FILE_ASSIGNMENT.search(line)
         if env_match and _name_is_secret(env_match.group("name")):
             value = env_match.group(2)
-            if value and not _is_placeholder(value) and not _already_claimed(value, claimed):
+            if (
+                value
+                and not _drops_placeholder(value, is_example)
+                and not _already_claimed(value, claimed)
+            ):
                 claimed.append(value)
                 candidates.append(
                     SecretCandidate(
@@ -327,7 +519,7 @@ def _scan_line(line: str, is_env_file: bool) -> list[SecretCandidate]:
         if not _name_is_secret(name):
             continue
         value = match.group(2) or match.group(3)
-        if not value or _is_placeholder(value):
+        if not value or _drops_placeholder(value, is_example):
             continue
         # An unquoted expression that reads a member, calls something or
         # compares is code, not a committed value.
@@ -344,7 +536,9 @@ def _scan_line(line: str, is_env_file: bool) -> list[SecretCandidate]:
             if literal is None:
                 continue
             value = literal
-        elif not looks_random(value):
+        elif not looks_random(value) and not (
+            is_example and is_example_placeholder(value)
+        ):
             continue
         if _already_claimed(value, claimed):
             continue
@@ -380,7 +574,25 @@ def _scan_line(line: str, is_env_file: bool) -> list[SecretCandidate]:
                 stable_token=name.lower(),
             )
         )
+    if is_example:
+        # An example file is written to be copied and filled in, so a value
+        # that only says "put yours here" is labelled rather than reported as a
+        # leaked secret. A real-looking value is left exactly as it was found.
+        candidates = [_relabel_for_example(item) for item in candidates]
     return candidates
+
+
+def _relabel_for_example(candidate: SecretCandidate) -> SecretCandidate:
+    """The same candidate, labelled and downgraded when it is an obvious placeholder."""
+    if not is_example_placeholder(candidate.secret):
+        return candidate
+    return SecretCandidate(
+        rule=EXAMPLE_PLACEHOLDER_RULE,
+        severity=Severity.LOW,
+        line_number=candidate.line_number,
+        secret=candidate.secret,
+        stable_token=candidate.stable_token,
+    )
 
 
 def _literal_secret_after(rest: str) -> str | None:
@@ -440,6 +652,43 @@ def _is_placeholder(value: str) -> bool:
     if set(lowered) <= {"x", "*", "."} and len(lowered) >= 4:
         return True
     return False
+
+
+def _drops_placeholder(value: str, is_example: bool) -> bool:
+    """True when a placeholder value is dropped rather than reported.
+
+    Everywhere else a placeholder is dropped, because it is not a secret at
+    all. In an example file it is kept, so it can be labelled "Example
+    placeholder" on screen instead of silently disappearing.
+    """
+    return _is_placeholder(value) and not is_example
+
+
+def is_example_placeholder(value: str) -> bool:
+    """True when a value in an example file only says "put yours here".
+
+    This is deliberately wider than :func:`_is_placeholder`, which decides what
+    is reported at all. Here the question is narrower: the value is already
+    reported, it sits in a file the path classifier calls an example, and it
+    cannot be a real credential because every word in it is a placeholder marker
+    or filler. A value with any other word in it - a real-looking password in
+    an example file - is never downgraded.
+    """
+    lowered = value.strip().lower()
+    if not lowered:
+        return True
+    if _is_placeholder(lowered) or lowered in EXAMPLE_PLACEHOLDER_VALUES:
+        return True
+    # A value made only of one repeated filler character, such as xxxxxxxx.
+    if len(lowered) >= 3 and set(lowered) <= {"x", "*", ".", "0", "-", "_"}:
+        return True
+    words = [word for word in re.split(r"[^a-z0-9]+", lowered) if word]
+    if not words:
+        return False
+    known = _PLACEHOLDER_MARKERS | _PLACEHOLDER_FILLER
+    if not all(word in known for word in words):
+        return False
+    return any(word in _PLACEHOLDER_MARKERS for word in words)
 
 
 def looks_random(value: str) -> bool:

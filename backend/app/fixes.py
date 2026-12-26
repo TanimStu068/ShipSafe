@@ -51,11 +51,18 @@ from .config import AiSettings, GeminiSettings
 from .fetch import SourceTree
 from .gemini import DEFAULT_TIMEOUT_MS, GeminiModel, GeminiUnavailable, StructuredModel
 from .manifests import NPM, PYPI, parse_manifests
-from .models import ScannerName, subject_key
+from .models import ScannerName, Severity, subject_key
 from .registries import NpmRegistry, OsvClient, PyPiRegistry, RegistryUnavailable
 from .scan import run_scanners
 from .scanners.risky_code import QUOTED_VALUE, SECRET_BEARING_RULES
-from .scanners.secrets import secret_values_in_line
+from .scanners.secrets import EXAMPLE_PLACEHOLDER_RULE, secret_values_in_line
+from .secret_fix import (
+    ROTATE_NOTICE,
+    SecretFixUnavailable,
+    is_secret_finding as _is_secret_finding,
+    mask_diff,
+    plan_secret_fix,
+)
 
 logger = logging.getLogger("shipsafe.fixes")
 
@@ -139,6 +146,14 @@ class FixResult:
     # Set by the server when it holds the tree the fix was proven on and can
     # therefore build a fixed ZIP for download.
     zip_url: str = ""
+    # True when ShipSafe's own rule rewrote a secret, so no model was asked.
+    secret_fix: bool = False
+    # The one sentence shown after any secret fix. Never part of the diff.
+    rotate_notice: str = ""
+    # The change as it really is, used only inside ShipSafe to build the fixed
+    # ZIP and the whole-project download. A secret fix's ``diff`` is masked, so
+    # this is the only copy that can be applied, and it never leaves ShipSafe.
+    applied_diff: str = ""
 
     @property
     def passed(self) -> bool:
@@ -155,7 +170,11 @@ class FixResult:
         if self.passed:
             data["fix_id"] = self.fix_id
             data["diff"] = self.diff
-            data["patch_url"] = f"/api/fixes/{self.fix_id}/patch"
+            if not self.secret_fix:
+                data["patch_url"] = f"/api/fixes/{self.fix_id}/patch"
+            else:
+                data["secret_fix"] = True
+                data["rotate_notice"] = self.rotate_notice
             if self.zip_url:
                 data["zip_url"] = self.zip_url
         else:
@@ -240,6 +259,18 @@ def _line_holds_a_secret(line: str, path: str, rule: str) -> bool:
     if rule in SECRET_BEARING_RULES:
         return any(match.group("value") for match in QUOTED_VALUE.finditer(line))
     return False
+
+
+def _is_env_file(path: str) -> bool:
+    name = Path(path).name.lower()
+    return name == ".env" or name.startswith(".env.") or name.endswith(".env")
+
+
+# One line of a settings file that is a plain assignment. ``check_syntax`` uses
+# it to be sure a rewrite of an environment file is still a settings file.
+ENV_FILE_LINE = re.compile(
+    r"^\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_.-]*\s*=\s*(?:[^\s#\"']*|\"[^\"]*\"|'[^']*')\s*(?:#.*)?$"
+)
 
 
 # --- dependency upgrades: rules only ---------------------------------------
@@ -874,6 +905,21 @@ def check_syntax(path: str, text: str) -> str:
             shutil.rmtree(workdir, ignore_errors=True)
         return "tsc-nocheck"
 
+    if _is_env_file(path):
+        # A settings file has no parser, so the check is the shape of the file
+        # itself: every line that is not blank or a comment must still be a
+        # plain assignment. It reads the file as data and runs nothing.
+        for number, line in enumerate(text.splitlines(), start=1):
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            if ENV_FILE_LINE.match(line) is None:
+                raise FixUnavailable(
+                    f"The change leaves line {number} of this settings file as "
+                    "something other than a plain setting, so it was not used."
+                )
+        return "env-assignment"
+
     raise FixUnavailable(
         "ShipSafe has no syntax checker for this kind of file, so it will not "
         "offer a change it could not check."
@@ -1042,6 +1088,15 @@ def _new_findings(before: Sequence[Any], after: Sequence[Any]) -> list[Any]:
     return new
 
 
+def _is_placeholder_label(item: Any, path: str) -> bool:
+    """True for the low "Example placeholder" label this fix is meant to leave."""
+    return (
+        item.rule == EXAMPLE_PLACEHOLDER_RULE
+        and item.file == path
+        and item.severity is Severity.LOW
+    )
+
+
 def generate_fix(
     finding: dict[str, Any],
     tree: SourceTree,
@@ -1068,15 +1123,22 @@ def generate_fix(
 
     original_lines = len(_lines(text))
     secrets = _secrets_in(text, path)
+    is_secret_finding = _is_secret_finding(finding)
+    secret_note = ""
     try:
         if scanner in DEPENDENCY_SCANNERS:
             new_text, note = plan_dependency_fix(finding, text, npm or NpmRegistry(), pypi or PyPiRegistry(), osv or OsvClient())
+        elif is_secret_finding:
+            # A secret never reaches a model. ShipSafe's own rule rewrites the
+            # line, so nothing is sent anywhere and no model sees the value.
+            new_text, secret_note, _ = plan_secret_fix(finding, text)
+            note = secret_note
         else:
             new_text, note = plan_code_fix(
                 finding, text, settings, transport, gemini=gemini, model=model
             )
         check_syntax(path, new_text)
-    except FixUnavailable as error:
+    except (FixUnavailable, SecretFixUnavailable) as error:
         return rejected(str(error), source, path)
 
     first_line = int(finding.get("line", 0) or 0)
@@ -1089,13 +1151,27 @@ def generate_fix(
     if len(diff) > MAX_PATCH_CHARS:
         return rejected("The change is too large to offer as a patch.", source, path)
     # A patch is text that leaves ShipSafe, so it must not carry a secret value.
-    if any(secret and secret in diff for secret in secrets):
-        return rejected(
-            "The change would put a secret into the patch, so it is not offered. "
-            "Rotate the secret at its provider and use Fix with Puku.",
-            source,
-            path,
-        )
+    # A secret fix is the one case where the real change necessarily shows the
+    # line it removes, so its patch is never offered for download and its diff
+    # is shown masked. The real change stays inside ShipSafe, for the fixed ZIP
+    # and the whole-project download.
+    if is_secret_finding:
+        shown_diff = mask_diff(diff, secrets)
+        if not shown_diff:
+            return rejected(
+                "The change produced no readable difference, so there is nothing to show.",
+                source,
+                path,
+            )
+    else:
+        if any(secret and secret in diff for secret in secrets):
+            return rejected(
+                "The change would put a secret into the patch, so it is not offered. "
+                "Rotate the secret at its provider and use Fix with Puku.",
+                source,
+                path,
+            )
+        shown_diff = diff
 
     baseline = run_scanners(_copy_tree(tree, path, text), npm=npm, pypi=pypi, osv=osv)
     if not _finding_was_read(baseline, finding):
@@ -1140,12 +1216,33 @@ def generate_fix(
             path,
         )
     added = _new_findings(baseline.findings, after.findings)
+    if is_secret_finding:
+        # Replacing a real value in an example file with a placeholder leaves a
+        # labelled "Example placeholder" finding behind. That is the intended
+        # end state, not a new problem, so it does not refuse the change. Every
+        # other new finding still does.
+        added = [item for item in added if not _is_placeholder_label(item, path)]
     if added:
         return rejected(
             "The change introduced a new finding, so no patch was offered.",
             source,
             path,
             notes=[f"{item.rule} in {item.file} line {item.line}" for item in added[:5]],
+        )
+
+    if is_secret_finding:
+        # Nothing about a secret is stored as a downloadable patch.
+        return FixResult(
+            status=STATUS_PASSED,
+            source=SOURCE_RULE,
+            label=PASSED_LABEL,
+            diff=shown_diff,
+            fix_id="",
+            file=path,
+            notes=[note],
+            secret_fix=True,
+            rotate_notice=ROTATE_NOTICE,
+            applied_diff=diff,
         )
 
     fix_id = store.add(diff, f"shipsafe-{Path(path).name}.patch")

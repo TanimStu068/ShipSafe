@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import re
 import threading
+import uuid
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -82,6 +83,7 @@ from .fixes import (
     _file_text,
     generate_fix,
 )
+from .secret_fix import is_secret_finding, secret_fix_option, secret_word
 from .models import Finding, ScannerName, Severity
 from .progress import DONE, RUNNING, STAGE_REPORT, ScanJobStore
 from .scan import run_scanners
@@ -684,6 +686,36 @@ def create_app() -> FastAPI:
             )
         return {"prompt": build_finding_prompt(record)}
 
+    @app.get(f"{API_PREFIX}/findings/{{finding_id}}/fix-option")
+    def finding_fix_option(finding_id: str, request: Request) -> dict[str, object]:
+        """Whether this finding can be fixed automatically, and what to do if not.
+
+        The screen uses this to decide whether to offer "Fix with AI" at all.
+        A finding ShipSafe cannot rewrite by rule shows short manual steps and
+        the copy-prompt button instead of a button that would only fail.
+
+        The file is read from ShipSafe's own copy when it still holds one, so
+        the answer is about the code the scan actually read. Nothing is sent to
+        a model, so this needs no notice and no model budget.
+        """
+        require_login(request, load_settings(), sessions)
+        record = store.get_finding(finding_id)
+        if record is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Finding not found."
+            )
+        text: str | None = None
+        if is_secret_finding(record):
+            try:
+                tree = _tree_for_fix(app, store, str(record["scan_id"]))
+                text = _file_text(tree, str(record["file"]))
+            except (HTTPException, FixUnavailable):
+                # Without a copy of the file the answer is "we cannot tell", so
+                # the button stays and the server decides when it is pressed.
+                text = None
+        option = secret_fix_option(record, text)
+        return option.as_dict()
+
     @app.post(f"{API_PREFIX}/findings/{{finding_id}}/fix")
     def generate_finding_fix(finding_id: str, request: Request) -> dict[str, object]:
         """Offer a candidate patch for one stored finding, or say why not.
@@ -707,7 +739,7 @@ def create_app() -> FastAPI:
             # Nothing is sent to Gemini until the notice has been read. A
             # dependency upgrade is decided by a rule and sends nothing, so it
             # is never held back by the notice.
-            needs_model = str(record.get("scanner", "")) not in DEPENDENCY_SCANNERS
+            needs_model = str(record.get("scanner", "")) not in DEPENDENCY_SCANNERS and not is_secret_finding(record)
             if needs_model and _ai_notice_pending(app, session):
                 if not load_ai_settings().configured:
                     raise HTTPException(
@@ -775,7 +807,9 @@ def create_app() -> FastAPI:
             app.state.agent_jobs.finish(job.job_id, verified)
             return job.as_dict()
 
-        needs_model = str(record.get("scanner", "")) not in DEPENDENCY_SCANNERS
+        # A secret finding is rewritten by ShipSafe's own rule, so no model is
+        # asked for it and the free-tier notice does not hold it back.
+        needs_model = str(record.get("scanner", "")) not in DEPENDENCY_SCANNERS and not is_secret_finding(record)
         if needs_model and _ai_notice_pending(app, session):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -818,12 +852,19 @@ def create_app() -> FastAPI:
         def work() -> None:
             try:
                 if agent_model is None:
-                    # A dependency finding is decided by a rule, never a model.
+                    # A dependency finding and a secret finding are both decided
+                    # by a rule, never a model. Nothing is sent anywhere.
+                    wording = (
+                        f"ShipSafe's own rule is rewriting the {secret_word(record)} line. "
+                        "No model is asked, so nothing is sent anywhere."
+                        if is_secret_finding(record)
+                        else "ShipSafe's own rule is rewriting the manifest line."
+                    )
                     app.state.agent_jobs.add_step(
                         job.job_id,
                         "run_scan",
                         "running",
-                        "ShipSafe's own rule is rewriting the manifest line.",
+                        wording,
                     )
                     result = generate_fix(
                         record,
@@ -1180,15 +1221,18 @@ def _offer_fixed_zip(app: FastAPI, tree: SourceTree, result) -> None:
     if not result.passed or not result.diff:
         return
     try:
-        parsed = parse_patch(result.diff)
+        parsed = parse_patch(result.applied_diff or result.diff)
         original = _file_text(tree, parsed.path)
         new_text = apply_to_text(original, parsed)
         data = build_fixed_zip(tree, parsed.path, new_text)
     except (ApplyError, ArtifactUnavailable, FixUnavailable):
         # The patch download is still offered; only the ZIP is missing.
         return
-    app.state.fix_zips.add(result.fix_id, data, zip_filename(parsed.path))
-    result.zip_url = f"/api/fixes/{result.fix_id}/zip"
+    # A secret fix has no patch id, because its patch is never downloadable, so
+    # the ZIP gets an id of its own.
+    zip_id = result.fix_id or uuid.uuid4().hex
+    app.state.fix_zips.add(zip_id, data, zip_filename(parsed.path))
+    result.zip_url = f"/api/fixes/{zip_id}/zip"
 
 
 def _store_scan(

@@ -2,20 +2,26 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import {
   ApiError,
   getFixAgent,
+  getFixOption,
   startFixAgent,
   type AgentJob,
   type AgentStep,
+  type FixOption,
   type FixResult,
 } from "../api";
+import { extraNotes } from "../notes";
 import { Button, CodeText, Icon } from "./ui";
 
 /**
- * ``Fix with AI``: one button, the agent's steps shown as they happen, and the
- * final diff.
+ * ``Fix with AI``: one button, one status line, and the final diff.
  *
  * Nothing here decides anything. The server runs the agent on its own copy of
  * the code, and the diff is shown only after the rescan proved the finding is
  * gone. A failure is said plainly and leaves the copy-prompt fallback in reach.
+ *
+ * The steps a running job took are not listed one by one. The agent reports a
+ * refusal once per attempt, so a reader who saw the list saw the same message
+ * three times; here they see one status and, when the job ends, one message.
  */
 export function FixAgent({
   findingId,
@@ -43,10 +49,32 @@ export function FixAgent({
   const [failed, setFailed] = useState<string | null>(null);
   const [result, setResult] = useState<FixResult | null>(null);
   const [reused, setReused] = useState(false);
+  // What the server says about this finding before anything is pressed. A
+  // finding ShipSafe cannot fix automatically never shows the button.
+  const [option, setOption] = useState<FixOption | null>(null);
   const timer = useRef<number | undefined>(undefined);
   // Held in a ref so a parent that re-renders never restarts a running job.
   const resultCallback = useRef(onResult);
   resultCallback.current = onResult;
+  const loggedOut = useRef(onLoggedOut);
+  loggedOut.current = onLoggedOut;
+
+  useEffect(() => {
+    let cancelled = false;
+    getFixOption(findingId)
+      .then((value) => {
+        if (!cancelled) setOption(value);
+      })
+      .catch((cause: unknown) => {
+        if (cancelled) return;
+        if (cause instanceof ApiError && cause.status === 401) loggedOut.current();
+        // An unanswered question is not a refusal: the button stays and the
+        // server decides when it is pressed.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [findingId]);
 
   useEffect(
     () => () => {
@@ -116,6 +144,28 @@ export function FixAgent({
     }
   }, [apply, disabled, findingId, onLoggedOut]);
 
+  // A finding ShipSafe cannot fix automatically: no button, short manual
+  // steps and the copy-prompt route instead.
+  if (option && !option.fixable) {
+    const placeholder = option.kind === "example-placeholder";
+    return (
+      <div className={`flex flex-col items-start gap-3 ${compact ? "text-sm" : ""}`}>
+        <p className="font-semibold" style={{ color: "var(--ss-amber)" }}>
+          {placeholder
+            ? `This ${option.word} is a placeholder, so there is nothing to fix`
+            : `ShipSafe cannot fix this ${option.word} automatically`}
+        </p>
+        <p className="ss-body-2">{option.reason}</p>
+        <ol className="ss-bullets" aria-label="How to fix it by hand">
+          {option.manual_steps.map((step) => (
+            <li key={step}>{step}</li>
+          ))}
+        </ol>
+        {fallback}
+      </div>
+    );
+  }
+
   return (
     <div className={`flex flex-col items-start gap-3 ${compact ? "text-sm" : ""}`}>
       <Button
@@ -131,28 +181,10 @@ export function FixAgent({
         </p>
       )}
 
-      {steps.length > 0 && (
-        <ol aria-label="Fix agent steps" aria-live="polite" className="ss-list w-full">
-          {steps.map((step, index) => (
-            <li key={`${index}-${step.tool}-${step.detail}`} className="flex flex-col">
-              <span
-                className="font-semibold"
-                style={{
-                  color:
-                    step.status === "rejected" ? "var(--ss-amber)" : "var(--ss-muted)",
-                }}
-              >
-                {stepLabel(step)}
-              </span>
-              <span className="ss-body-2">{step.detail}</span>
-            </li>
-          ))}
-        </ol>
-      )}
-
+      {/* One status while the job runs, however many steps it takes. */}
       {running && (
         <p role="status" aria-live="polite" className="ss-body-2">
-          Working on ShipSafe's copy. Nothing in your project is changed or run.
+          {runningStatus(steps)}
         </p>
       )}
 
@@ -168,7 +200,7 @@ export function FixAgent({
         <div role="alert" className="ss-state">
           <p style={{ color: "var(--ss-amber)" }}>No patch was offered.</p>
           <p className="ss-body-2">{result.reason}</p>
-          {result.notes.map((note) => (
+          {extraNotes(result).map((note) => (
             <p key={note} className="ss-body-2">
               {note}
             </p>
@@ -183,16 +215,26 @@ export function FixAgent({
             {result.label}
           </p>
           <p className="ss-body-2">
-            {reused
-              ? "Reused the verified fix ShipSafe already proved for this finding. No model call was made."
-              : "Written by the model you configured on a copy, then checked by ShipSafe's scanners."}
+            {result.secret_fix
+              ? "Written by ShipSafe's own rule on a copy. No model was asked, so nothing was sent anywhere."
+              : reused
+                ? "Reused the verified fix ShipSafe already proved for this finding. No model call was made."
+                : "Written by the model you configured on a copy, then checked by ShipSafe's scanners."}
           </p>
           <CodeText>{result.diff}</CodeText>
+          {/*
+            Shown once, and only here. A clean rescan proves the value is out of
+            the file; it proves nothing about the provider or about Git history.
+          */}
+          {result.rotate_notice && (
+            <p role="note" className="ss-alert ss-alert-amber">
+              {result.rotate_notice}
+            </p>
+          )}
           <p className="ss-body-2">
             The counts at the top of the report do not change yet, because the
             stored scan is not rewritten. This fix is already in the project
-            download on the report, so you can take the whole fixed project
-            from there.
+            download on the report.
           </p>
           <div className="ss-row">
             {result.patch_url && (
@@ -208,7 +250,14 @@ export function FixAgent({
               </a>
             )}
           </div>
-          <ApplyFix file={result.file} />
+          {result.secret_fix ? (
+            <p className="ss-help">
+              It is not offered as a patch, because a patch shows the line it
+              removes and that line holds the {option?.word ?? "secret"}.
+            </p>
+          ) : (
+            <ApplyFix file={result.file} />
+          )}
         </div>
       )}
     </div>
@@ -243,18 +292,19 @@ function ApplyFix({ file }: { file: string }) {
   );
 }
 
-const TOOL_LABEL: Record<string, string> = {
-  read_file: "Read a file",
-  propose_edit: "Proposed an edit",
-  run_scan: "Ran the ShipSafe scan",
-  stop: "Stopped",
-  verified_fix: "Verified fix",
-};
-
-/** The step's tool name in words, with its outcome. */
-function stepLabel(step: AgentStep): string {
-  const name = TOOL_LABEL[step.tool] ?? step.tool;
-  if (step.status === "running") return `${name}: running`;
-  if (step.status === "rejected") return `${name}: refused`;
-  return name;
+/**
+ * One line for a running job, whatever its steps were.
+ *
+ * The agent's own steps repeat a refusal once per attempt, which is why they
+ * are not listed here: a reader gets one status, not three copies of it.
+ */
+function runningStatus(steps: AgentStep[]): string {
+  const last = steps[steps.length - 1];
+  if (last?.tool === "verified_fix") {
+    return "Reusing the fix ShipSafe already proved for this finding.";
+  }
+  if (last?.tool === "run_scan") {
+    return "Checking the change with ShipSafe's scanners.";
+  }
+  return "Working on ShipSafe's copy. Nothing in your project is changed or run.";
 }

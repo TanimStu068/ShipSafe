@@ -178,6 +178,25 @@ export type FixResult = {
   patch_url?: string;
   /** Present when ShipSafe can also hand back the fixed project as a ZIP. */
   zip_url?: string;
+  /** True when ShipSafe's own rule rewrote a secret, so no model was asked. */
+  secret_fix?: boolean;
+  /** The one sentence shown after any secret fix. */
+  rotate_notice?: string;
+};
+
+/**
+ * Whether one finding can be fixed automatically, and what to do when it
+ * cannot. The screen asks this before offering "Fix with AI".
+ */
+export type FixOption = {
+  fixable: boolean;
+  /** "example-placeholder" or "source-env" when it can be fixed. */
+  kind: string;
+  reason: string;
+  /** "password", "token" or "key", matching the finding. */
+  word: string;
+  /** Short steps shown instead of the button when it cannot be fixed. */
+  manual_steps: string[];
 };
 
 /** One thing the fix agent did. Shown as it happens, never replayed later. */
@@ -414,6 +433,11 @@ export function generateFix(findingId: string): Promise<FixResult> {
   return request<FixResult>(`/api/findings/${encodeURIComponent(findingId)}/fix`, {
     method: "POST",
   });
+}
+
+/** Whether this finding can be fixed automatically. Sends nothing to a model. */
+export function getFixOption(findingId: string): Promise<FixOption> {
+  return request<FixOption>(`/api/findings/${encodeURIComponent(findingId)}/fix-option`);
 }
 
 /**

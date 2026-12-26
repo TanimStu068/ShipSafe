@@ -446,7 +446,12 @@ def test_no_secret_reaches_the_model() -> None:
 # --- leaked keys -----------------------------------------------------------
 
 
-def test_a_leaked_key_is_never_edited_and_says_to_change_it_at_the_provider() -> None:
+def test_a_leaked_key_is_rewritten_by_rule_and_never_sent_to_a_model() -> None:
+    """The key moves to an environment variable, and the reader is told to change it.
+
+    The rule writes the change; no model is asked, and the rotate notice is on
+    the result rather than repeated as a step.
+    """
     tree = tree_with({"app/config.py": f'AWS_KEY = "{FAKE_AWS_KEY}"\n'})
     model = ScriptedModel([edit(path="app/config.py", start=1, end=1, replacement=['AWS_KEY = ""'])])
     result, steps = run(
@@ -454,12 +459,19 @@ def test_a_leaked_key_is_never_edited_and_says_to_change_it_at_the_provider() ->
         tree,
         finding(scanner=ScannerName.SECRETS, rule="aws-access-key-id", file="app/config.py", line=1),
     )
-    assert result.status == STATUS_REJECTED
-    assert "change the key at its provider" in result.reason.lower()
-    # No model call was made at all.
+    assert result.status == STATUS_PASSED
+    assert result.secret_fix is True
+    assert result.rotate_notice == (
+        "Change this password or key at its provider. It may still be in Git history."
+    )
+    # No model call was made at all, and the model never proposed an edit.
     assert model.prompts == []
     assert all(tool != "propose_edit" for tool, _, _ in steps)
+    # The real change exists inside ShipSafe and reads the environment.
+    assert 'os.environ["AWS_KEY"]' in result.applied_diff
+    # Nothing a reader can see or download carries the value.
     assert FAKE_AWS_KEY not in json.dumps(result.as_dict())
+    assert "patch_url" not in result.as_dict()
 
 
 # --- the original is never touched -----------------------------------------

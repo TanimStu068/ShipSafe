@@ -244,6 +244,26 @@ RULE_STORY: dict[str, dict[str, RuleStory]] = {
             "এবং এভাবে ছড়িয়ে পড়া প্রতিটি মান বদলে দিন।",
         ),
     },
+    "example-placeholder": {
+        "en": RuleStory(
+            "An example file was written with a placeholder where a password "
+            "goes. Such a file is meant to be copied, so a placeholder is the "
+            "right thing to have in it.",
+            "Nothing. The value is a placeholder, so nobody who reads the "
+            "project gets a password from it.",
+            "Leave the placeholder in the example file. Put the real password "
+            "in your own copy of the settings and keep that copy out of the "
+            "project.",
+        ),
+        "bn": RuleStory(
+            "একটি উদাহরণ ফাইলে পাসওয়ার্ডের জায়গায় প্লেসহোল্ডার লেখা আছে। এমন ফাইল "
+            "কপি করে ব্যবহারের জন্য তৈরি, তাই এতে প্লেসহোল্ডার থাকাই ঠিক।",
+            "কিছু না। মানটি একটি প্লেসহোল্ডার, তাই প্রজেক্ট পড়ে কেউ কোনো পাসওয়ার্ড "
+            "পায় না।",
+            "উদাহরণ ফাইলে প্লেসহোল্ডারটি রেখে দিন। আসল পাসওয়ার্ড সেটিংসের নিজস্ব কপিতে "
+            "রাখুন এবং সেই কপি প্রজেক্টের বাইরে রাখুন।",
+        ),
+    },
     # --- Packages ----------------------------------------------------------
     "package-not-found": {
         "en": RuleStory(

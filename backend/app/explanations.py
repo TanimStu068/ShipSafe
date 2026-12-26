@@ -158,6 +158,18 @@ RULE_HELP: dict[str, dict[str, RuleHelp]] = {
             ".gitignore-এ .env যোগ করুন, রিপোজিটরিতে শুধু .env.example রাখুন, এবং কমিট হওয়া প্রতিটি মান পরিবর্তন করুন।",
         ),
     },
+    "example-placeholder": {
+        "en": RuleHelp(
+            "An example file holds a placeholder, not a password",
+            "The value on this line only says to put your own password here, so nothing was leaked. A placeholder left in an example file is expected.",
+            "Leave the placeholder as it is and put your real password in your own copy of the settings, outside Git.",
+        ),
+        "bn": RuleHelp(
+            "উদাহরণ ফাইলে একটি প্লেসহোল্ডার আছে, পাসওয়ার্ড নয়",
+            "এই লাইনের মানটি শুধু বলছে এখানে আপনার পাসওয়ার্ড বসান, তাই কিছু ফাঁস হয়নি। উদাহরণ ফাইলে প্লেসহোল্ডার থাকাই স্বাভাবিক।",
+            "প্লেসহোল্ডারটি যেমন আছে তেমনই রাখুন, আর আপনার আসল পাসওয়ার্ড সেটিংসের নিজস্ব কপিতে Git-এর বাইরে রাখুন।",
+        ),
+    },
     # --- Packages ----------------------------------------------------------
     "package-not-found": {
         "en": RuleHelp(

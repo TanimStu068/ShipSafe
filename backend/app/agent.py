@@ -39,6 +39,7 @@ from .fixes import (
     MAX_PATCH_CHARS,
     PASSED_LABEL,
     SOURCE_AI,
+    SOURCE_RULE,
     FixResult,
     FixStore,
     FixUnavailable,
@@ -59,6 +60,15 @@ from .models import ScannerName
 from .prompts import build_finding_prompt
 from .registries import NpmRegistry, OsvClient, PyPiRegistry
 from .scan import run_scanners
+from .scanners.secrets import EXAMPLE_PLACEHOLDER_RULE
+from .secret_fix import (
+    ROTATE_NOTICE,
+    SecretFixUnavailable,
+    is_secret_finding,
+    mask_diff,
+    plan_secret_fix,
+    secret_word,
+)
 
 logger = logging.getLogger("shipsafe.agent")
 
@@ -350,12 +360,15 @@ class ScanFixStore:
         self._lock = threading.Lock()
 
     def add(self, scan_id: str, result: FixResult) -> None:
-        if not result.passed or not result.diff or not result.file:
+        # A secret fix's shown diff is masked, so the real change is what the
+        # download has to apply. The masked one is never stored here.
+        patch = result.applied_diff or result.diff
+        if not result.passed or not patch or not result.file:
             return
         with self._lock:
             patches = self._diffs.setdefault(scan_id, {}).setdefault(result.file, [])
-            if result.diff not in patches:
-                patches.append(result.diff)
+            if patch not in patches:
+                patches.append(patch)
 
     def diffs(self, scan_id: str) -> dict[str, list[str]]:
         with self._lock:
@@ -542,9 +555,23 @@ def run_agent(
     def out_of_time() -> bool:
         return time.monotonic() >= deadline
 
-    if str(finding.get("scanner", "")) == ScannerName.SECRETS.value:
-        step(TOOL_STOP, "rejected", LEAKED_KEY_NOTE)
-        return rejected(LEAKED_KEY_NOTE, source, path, notes=[LEAKED_KEY_NOTE])
+    try:
+        original = _file_text(tree, path)
+    except FixUnavailable as error:
+        step(TOOL_STOP, "rejected", str(error))
+        return rejected(str(error), source, path)
+
+    if is_secret_finding(finding):
+        return _rule_based_secret_fix(
+            finding,
+            tree,
+            original,
+            path,
+            step,
+            npm=npm,
+            pypi=pypi,
+            osv=osv,
+        )
     if path_is_protected(path):
         step(TOOL_STOP, "rejected", "That file is one ShipSafe never edits.")
         return rejected(
@@ -552,11 +579,6 @@ def run_agent(
             source,
             path,
         )
-    try:
-        original = _file_text(tree, path)
-    except FixUnavailable as error:
-        step(TOOL_STOP, "rejected", str(error))
-        return rejected(str(error), source, path)
 
     step(TOOL_READ, "ok", f"Read {path} from ShipSafe's copy, with secrets masked.")
     step(TOOL_SCAN, "running", "Scanning the unchanged copy.")
@@ -768,6 +790,100 @@ def run_agent(
 
     step(TOOL_STOP, "rejected", last_reason)
     return rejected(last_reason, source, path)
+
+
+def _rule_based_secret_fix(
+    finding: dict[str, Any],
+    tree: SourceTree,
+    original: str,
+    path: str,
+    step: Callable[[str, str, str], None],
+    npm: NpmRegistry | None = None,
+    pypi: PyPiRegistry | None = None,
+    osv: OsvClient | None = None,
+) -> FixResult:
+    """Fix one secret finding with ShipSafe's own rule, and prove it by rescan.
+
+    No model is asked: the value never leaves ShipSafe and nothing is sent
+    anywhere. The reader sees one status and one message, and the rotate notice
+    is attached to the result rather than repeated as a step.
+    """
+    word = secret_word(finding)
+    source = SOURCE_RULE
+    first_line = int(finding.get("line", 0) or 0)
+    step(TOOL_READ, "ok", f"Read {path} from ShipSafe's copy.")
+    step(TOOL_SCAN, "running", "Scanning the unchanged copy.")
+    baseline = scan_tool(tree, path, original, npm, pypi, osv)
+    if not _finding_was_read(baseline, finding):
+        reason = (
+            "The scan of the unchanged code did not read the place this finding "
+            "is in, so ShipSafe cannot tell whether the finding is really there. "
+            "Nothing was changed."
+        )
+        step(TOOL_SCAN, "rejected", reason)
+        return rejected(reason, source, path)
+
+    try:
+        new_text, note, _ = plan_secret_fix(finding, original)
+        check_syntax(path, new_text)
+    except (SecretFixUnavailable, FixUnavailable) as error:
+        step(TOOL_STOP, "rejected", str(error))
+        return rejected(str(error), source, path)
+
+    step(TOOL_SCAN, "running", "Rescanning the changed copy.")
+    after = scan_tool(tree, path, new_text, npm, pypi, osv)
+    if not _finding_was_read(after, finding):
+        reason = (
+            "The rescan of the change did not read the place this finding is "
+            "in, so ShipSafe cannot say the finding is gone."
+        )
+        step(TOOL_SCAN, "rejected", reason)
+        return rejected(reason, source, path)
+    if _scanners_that_lost_the_changed_file(baseline, after, path):
+        reason = (
+            "The rescan of the change could not read the changed file with "
+            "every scanner that had looked at it, so ShipSafe cannot say "
+            "whether the change added a finding."
+        )
+        step(TOOL_SCAN, "rejected", reason)
+        return rejected(reason, source, path)
+    if any(
+        _same_place(item, finding, (first_line, first_line)) for item in after.findings
+    ):
+        reason = f"The {word} is still on this line after the change, so no patch was offered."
+        step(TOOL_SCAN, "rejected", reason)
+        return rejected(reason, source, path)
+    added = [
+        item
+        for item in _new_findings(baseline.findings, after.findings)
+        if item.rule != EXAMPLE_PLACEHOLDER_RULE
+    ]
+    if added:
+        reason = "The change introduced a new finding, so no patch was offered."
+        step(TOOL_SCAN, "rejected", reason)
+        return rejected(reason, source, path)
+
+    diff = _unified_diff(path, original, new_text)
+    if not diff or len(diff) > MAX_PATCH_CHARS:
+        reason = "The change produced no usable difference."
+        step(TOOL_STOP, "rejected", reason)
+        return rejected(reason, source, path)
+
+    step(TOOL_SCAN, "ok", "The change passed its rescan.")
+    return FixResult(
+        status="passed_rescan",
+        source=SOURCE_RULE,
+        label=PASSED_LABEL,
+        # The real change is never offered as a downloadable patch, because a
+        # patch shows the line it removes and that line holds the value.
+        diff=mask_diff(diff, _secrets_in(original, path)),
+        fix_id="",
+        file=path,
+        notes=[note],
+        secret_fix=True,
+        rotate_notice=ROTATE_NOTICE,
+        applied_diff=diff,
+    )
 
 
 def _attempts_used_up() -> str:
