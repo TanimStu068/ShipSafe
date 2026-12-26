@@ -34,12 +34,13 @@ The report repeatedly verifies that a failed scanner, skipped file, unreadable m
 
 Across tasks, the work was not limited to unit tests:
 
-- the backend suite grew from 36 to 533 passing tests;
+- the backend suite grew from 36 to 1107 passing tests;
 - every Semgrep rule had a vulnerable and a non-matching example, with 15/15 rule tests passing;
 - the frontend production build ran TypeScript checking;
-- the browser suite reached 76 passing journeys at 360 px and 1280 px;
+- the browser suite reached 162 passing journeys, 81 at 360 px and 81 at 1280 px;
 - the CLI was installed into throwaway environments and exercised for every exit code;
 - the server was exercised with curl, live scans, failed registries, ZIP refusals, rescans, and comparison;
+- a live Gemini key was exercised for the explainer, for **Fix with AI**, and for the whole-project download driven through a real browser;
 - API responses, logs, and SQLite were searched for full secret values.
 
 ### Errors were preserved

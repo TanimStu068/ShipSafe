@@ -79,7 +79,9 @@ refused outright, and so is a patch that would carry a secret. The unchanged
 tree and the copy are both rescanned, and the diff is offered as a downloadable
 patch only when the finding is gone, no new finding appeared, and both scans
 finished completely. A patch that passes is labelled "Passed rescan - review and
-test before using", never "safe". "Fix with Puku" stays as the fallback.
+test before using", never "safe". A secret finding is rewritten by ShipSafe's
+own rule instead of a model, so nothing is sent anywhere; a private key block is
+never rewritten. "Fix with Puku" stays as the fallback.
 
 **Fix with AI.** Every finding carries a **Fix with AI** button, on the report
 and on the Finding screen. It runs a small agent on ShipSafe's own copy of the
@@ -95,7 +97,9 @@ scanned tree:
   instructions;
 - an edit outside the project, or to ShipSafe rules, ignore lists, CI files and
   `.env`, is refused; so is an edit that deletes a whole function, class or
-  feature, or that adds a suppression comment such as `nosemgrep` or `noqa`;
+  feature, or that adds a suppression comment such as `nosemgrep` or `noqa`, or
+  that puts a `?` placeholder inside a `PRAGMA` statement, which SQLite rejects
+  when the statement runs and a rescan could never catch;
 - success means the finding is gone, the file still parses, and no new finding
   appeared, all proven by a rescan of the copy. The original is never edited;
 - a finding that is a leaked key is never edited: the reader is told to change
@@ -103,7 +107,7 @@ scanned tree:
 - a fix that already passed its rescan is reused, so pressing the button again
   costs no model call;
 - every step is shown as it happens, the final diff is shown with the label
-  "Passed rescan - review and test before using", and a failure says so and
+  "No longer detected - not tested by running", and a failure says so and
   offers the copy-prompt fallback.
 
 ## 6. Screens
@@ -113,8 +117,11 @@ scanned tree:
 | Progress | The four scanners ticking off live |
 | Report | Large verdict, counts, findings worst first |
 | Finding | File and line, masked snippet, why it matters, fix, Fix with AI, Generate fix, copy Puku prompt |
-| Compare | Fixed, remaining, new |
+| Compare | Fixed, remaining, new, not confirmed fixed |
 | History | Past scans and most common problems |
+
+The Report screen always carries a **Your project** panel with a **Download
+project** button, so the reader can take the scanned code away at any time.
 
 **Design:** dark navy #0B1220, panels #131D31, text #EAF0FA, accent #4F9CF9, red #F0616D, amber #F2B84B, green #46C08A. Large type, lots of space, icons plus words. Works on a phone.
 
@@ -189,14 +196,17 @@ shipsafe/
 
 **Retention of code:** a clone is read from a temporary directory that is deleted before the scan is stored, and a ZIP is read in memory and never written to disk. So that a fix can be offered for a ZIP or the demo app, ShipSafe keeps that tree **in memory only, for a short expiry of ten minutes, capped at ten trees**, and deletes it as soon as the expiry passes or the cap pushes it out. A fixed ZIP built from it is held the same way, for the same ten minutes, capped at five. Nothing of the code is written to disk, nothing is stored in the database, and a restart loses all of it. Only masked snippets, coverage and report metadata are persisted.
 
-**API:** `POST /api/scans`, `GET /api/scans/{id}`, `POST /api/findings/{id}/explain`, `POST /api/findings/{id}/fix`, `POST /api/findings/{id}/agent`, `GET /api/agent/{job_id}`, `GET /api/fixes/{id}/patch`, `GET /api/fixes/{id}/zip`, `GET /api/scans/{id}/compare/{old_id}`, `GET /api/history`.
+**API:** `POST /api/scans`, `GET /api/scans/{id}`, `POST /api/scans/{id}/rescan`, `POST /api/scans/{id}/rescan-fixes`, `GET /api/scans/{id}/project`, `GET /api/scans/{id}/project.zip`, `POST /api/findings/{id}/explain`, `GET /api/findings/{id}/prompt`, `GET /api/findings/{id}/fix-option`, `POST /api/findings/{id}/fix`, `POST /api/findings/{id}/agent`, `GET /api/agent/{job_id}`, `GET /api/fixes/{id}/patch`, `GET /api/fixes/{id}/zip`, `GET /api/scans/{id}/compare/{old_id}`, `GET /api/history`.
 
 ## 8. ShipSafe's own safety
 - **Never run scanned code** and never install its packages.
 - A generated fix is applied to a temporary copy only. ShipSafe never edits the
   scanned project, and it never runs the changed copy to check it.
 - **ShipSafe never pushes to anyone's repository.** The web application offers
-  a patch and a fixed ZIP as downloads; the reader applies them.
+  a patch, a fixed ZIP, and the whole scanned project with every passed fix
+  applied as downloads; the reader applies them. The project download is always
+  on the report screen, is built in memory from the copy ShipSafe holds, and
+  never rewrites the stored scan or the original project.
 - **Applying a patch locally is a command the reader types.** `shipsafe fix`
   backs the file up, refuses a file that changed since the scan, refuses a path
   outside the folder, a symbolic link and a patch whose context does not match,

@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ShipSafe system diagram</title>
+<style>
+  @page { size: A3 landscape; margin: 12mm; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 28px 34px;
+    color: #111827;
+    background: #ffffff;
+    font: 14px/1.4 Arial, Helvetica, sans-serif;
+  }
+  h1 { margin: 0 0 4px; font-size: 26px; }
+  .sub { margin: 0 0 22px; color: #4b5563; font-size: 13px; }
+  .lane {
+    display: grid;
+    grid-template-columns: 150px 1fr;
+    gap: 14px;
+    align-items: stretch;
+    margin-bottom: 12px;
+  }
+  .lane-name {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: 2px solid #111827;
+    border-radius: 8px;
+    background: #f3f4f6;
+    font-weight: 700;
+    text-align: center;
+    padding: 8px;
+  }
+  .lane-body {
+    border: 1px solid #9ca3af;
+    border-radius: 8px;
+    padding: 12px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    background: #ffffff;
+  }
+  .box {
+    border: 2px solid #111827;
+    border-radius: 7px;
+    padding: 8px 11px;
+    background: #ffffff;
+    font-weight: 700;
+    text-align: center;
+    min-width: 118px;
+  }
+  .box small { display: block; margin-top: 3px; font-weight: 400; color: #4b5563; font-size: 11.5px; }
+  .edge { border-style: dashed; border-color: #4b5563; }
+  .term { border-width: 3px; }
+  .arrow { font-size: 20px; font-weight: 700; color: #111827; }
+  .note {
+    margin-top: 14px;
+    border-left: 4px solid #111827;
+    background: #f9fafb;
+    padding: 9px 12px;
+    font-size: 12.5px;
+    color: #374151;
+  }
+  .grid4 { display: grid; grid-template-columns: repeat(4, minmax(120px, 1fr)); gap: 10px; width: 100%; }
+  .grid3 { display: grid; grid-template-columns: repeat(3, minmax(140px, 1fr)); gap: 10px; width: 100%; }
+  .stack { display: flex; flex-direction: column; gap: 8px; }
+  .legend { margin-top: 16px; font-size: 12px; color: #4b5563; }
+</style>
+</head>
+<body>
+<h1>ShipSafe — system diagram</h1>
+<p class="sub">One FastAPI process serves the API and the built React application. Scanned code is read as data and never run.</p>
+
+<div class="lane">
+  <div class="lane-name">Entry points</div>
+  <div class="lane-body">
+    <div class="box term">Browser<small>React app at /</small></div>
+    <div class="box term">CLI<small>shipsafe scan / fix / add / guard</small></div>
+    <div class="box term">GitHub Action<small>read-only, pinned</small></div>
+  </div>
+</div>
+
+<div class="lane">
+  <div class="lane-name">Application</div>
+  <div class="lane-body">
+    <div class="box">FastAPI<small>routes, static frontend, CSP</small></div>
+    <div class="arrow">→</div>
+    <div class="box">Password session<small>login limiter, rate limits</small></div>
+    <div class="arrow">→</div>
+    <div class="box">Intake<small>GitHub clone, ZIP, demo app</small></div>
+    <div class="arrow">→</div>
+    <div class="box term">Bounded source tree<small>in memory, never on disk</small></div>
+  </div>
+</div>
+
+<div class="lane">
+  <div class="lane-name">Four scanners</div>
+  <div class="lane-body">
+    <div class="grid4">
+      <div class="box">Secrets<small>patterns, entropy, key blocks</small></div>
+      <div class="box">Packages<small>npm and PyPI</small></div>
+      <div class="box">Vulnerabilities<small>OSV, exact pins only</small></div>
+      <div class="box">Risky code<small>15 ShipSafe Semgrep rules</small></div>
+    </div>
+  </div>
+</div>
+
+<div class="lane">
+  <div class="lane-name">Result</div>
+  <div class="lane-body">
+    <div class="box">Masked findings<small>file, line, snippet, fingerprint</small></div>
+    <div class="arrow">→</div>
+    <div class="box">Coverage record<small>what each scanner did and did not check</small></div>
+    <div class="arrow">→</div>
+    <div class="box">Verdict engine<small>four verdicts, deterministic</small></div>
+    <div class="arrow">→</div>
+    <div class="box term">SQLite<small>masked snippets only</small></div>
+  </div>
+</div>
+
+<div class="lane">
+  <div class="lane-name">Fix paths</div>
+  <div class="lane-body">
+    <div class="grid3">
+      <div class="stack">
+        <div class="box">Generate fix<small>rule for dependencies and secrets; model for one code line</small></div>
+        <div class="box edge">Secret rule rewrite<small>value to env read; no model sees it</small></div>
+      </div>
+      <div class="stack">
+        <div class="box">Fix with AI<small>read_file, propose_edit, run_scan only</small></div>
+        <div class="box edge">Edit guards<small>suppression, deletion, secrets, PRAGMA placeholders</small></div>
+      </div>
+      <div class="stack">
+        <div class="box">Rescan proves it<small>finding gone, parses, nothing new</small></div>
+        <div class="box edge">Labels<small>rule: Passed rescan · AI: No longer detected - not tested by running</small></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="lane">
+  <div class="lane-name">Optional model</div>
+  <div class="lane-body">
+    <div class="box">Free-tier notice<small>shown and acknowledged first</small></div>
+    <div class="arrow">→</div>
+    <div class="box">Gemini<small>google-genai SDK, forced function call</small></div>
+    <div class="arrow">→</div>
+    <div class="box edge">Retry 5xx twice<small>rate limit and client errors never retried</small></div>
+    <div class="arrow">→</div>
+    <div class="box term">Masked answer, or ShipSafe's own text<small>never the key, never the request</small></div>
+  </div>
+</div>
+
+<div class="lane">
+  <div class="lane-name">Proof</div>
+  <div class="lane-body">
+    <div class="box">Rescan<small>stored GitHub source</small></div>
+    <div class="arrow">→</div>
+    <div class="box">Compare<small>fixed, remaining, new, not confirmed fixed</small></div>
+    <div class="arrow">→</div>
+    <div class="box">History<small>past scans and common problems</small></div>
+    <div class="arrow">→</div>
+    <div class="box term">Download project<small>scanned code with every passed fix applied, as a ZIP in memory; nothing is pushed</small></div>
+  </div>
+</div>
+
+<div class="note">
+  <strong>Boundaries that hold everywhere:</strong> scanned code is data, never instructions; only ShipSafe's own rules and configuration are used; nothing from a scanned project is executed or installed; every detected secret is masked in storage, logs, responses, diffs and downloads; a private key block is never rewritten or shown to a model; a failed scanner or skipped file can never produce “No known issues found”.
+</div>
+
+<p class="legend">Dashed boxes are guard or policy steps. Thick boxes are entry points and terminal states.</p>
+</body>
+</html>

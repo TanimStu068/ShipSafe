@@ -2,6 +2,8 @@
 
 This script follows blueprint section 12. It uses only behavior recorded in the Puku field report or exercised during the fresh-clone verification. It does not claim that ShipSafe finds every problem.
 
+> **Current verification.** The backend suite is at 1107 passing tests, the Semgrep rule self-test at 15/15, and the browser suite at 162 journeys (81 at 360 px and 81 at 1280 px). A live Gemini key has been exercised for both the explainer and **Fix with AI**, including the whole-project download driven through a real browser.
+
 ## Before the presentation
 
 1. Clone the repository into a new directory.
@@ -64,12 +66,13 @@ Explain in two sentences:
 
 Do not call the package malware. ShipSafe has not established that.
 
-## 1:50–2:25 — Copy the fix prompt
+## 1:50–2:25 — Fix with AI and copy the fix prompt
 
 1. Show the masked snippet.
 2. Show why the finding matters and the suggested fix.
-3. Click **Copy prompt**.
-4. Paste it into the coding agent and let the agent edit the code.
+3. If a model is configured, press **Fix with AI** and watch the steps.
+4. Point at the label on the finished diff.
+5. Otherwise click **Copy prompt**, paste it into the coding agent, and let the agent edit the code.
 
 Say:
 
@@ -77,7 +80,26 @@ Say:
 
 If a credential was exposed, remind the audience that removing it from the current file is not enough. Git history can retain it, so the credential must be changed at its provider.
 
-## 2:25–2:50 — Scan again and compare
+The label on a model-written fix must be read aloud as written:
+
+> **No longer detected - not tested by running**
+
+A rule-written fix says **Passed rescan - review and test before using** instead.
+Neither wording says the code is safe, because nothing ran it.
+
+## 2:25–2:40 — Download the fixed project
+
+1. Go back to the report.
+2. Point at the **Your project** panel and press **Download project**.
+
+Say:
+
+> “The ZIP is the code ShipSafe scanned with every fix that already passed its own rescan applied. It is built in memory, the original project is untouched, and nothing is pushed anywhere.”
+
+Note that the counts at the top of the report do not change, because a passed
+fix proves a patch against ShipSafe's copy and never rewrites the stored scan.
+
+## 2:40–2:50 — Scan again and compare
 
 1. Scan a corrected copy.
 2. Open the comparison with the first scan.
@@ -121,10 +143,13 @@ Close:
 - If two scans are already running, a third progress request is refused with HTTP 429.
 - If a ZIP cannot be rescanned, say that an uploaded ZIP cannot be fetched again. Compare two ZIP scans instead.
 - If the copy button cannot access the clipboard, select the prompt text manually. The UI supports the plain-HTTP fallback used by the lab.
+- If **Download project** is disabled, no fix has passed its rescan yet, or ShipSafe no longer holds the code. Both are explained in the panel itself.
+- If **Fix with AI** fails, the screen says why and offers the copy-prompt fallback. A busy model is retried twice; a rate limit is not retried.
 
 ## Do not claim
 
 - Do not say the code is “safe” or “secure.”
+- Do not say a fix is “tested”, “verified to work” or “working”. Say it passed a rescan, or that the finding is no longer detected.
 - Do not say ShipSafe finds every vulnerability.
 - Do not call a package absent from a public registry malware.
 - Do not imply an optional model determined the verdict.

@@ -12,6 +12,7 @@ ShipSafe never executes scanned code, never installs packages from a scanned pro
 
 - [What ShipSafe checks](#what-shipsafe-checks)
 - [Product walkthrough](#product-walkthrough)
+- [System diagram](#system-diagram)
 - [Architecture](#architecture)
 - [How a scan works](#how-a-scan-works)
 - [How the verdict is decided](#how-the-verdict-is-decided)
@@ -19,6 +20,7 @@ ShipSafe never executes scanned code, never installs packages from a scanned pro
 - [How the optional explainer works](#how-the-optional-explainer-works)
 - [How Generate fix works](#how-generate-fix-works)
 - [How Fix with AI works](#how-fix-with-ai-works)
+- [Download the fixed project](#download-the-fixed-project)
 - [Safety model](#safety-model)
 - [Technology](#technology)
 - [Project layout](#project-layout)
@@ -64,14 +66,30 @@ Important interpretation rules:
 3. **Understand** — read the traffic light, the severity counts, the "Fix these first" list, and every other finding below it.
 4. **Explain** — open a finding for its masked source line, the fixed story, why it matters, and how to fix it.
 5. **Act** — press **Fix with AI** to let the small agent try the repair on a copy, press **Generate fix** for a one-line reviewed patch, or copy the “Fix with Puku” prompt into a coding agent.
-6. **Prove** — scan again and compare fixed, remaining, new, and not-confirmed-fixed findings.
+6. **Take it with you** — press **Download project** on the report to get the scanned code as a ZIP with every fix that passed its own rescan already applied.
+7. **Prove** — scan again and compare fixed, remaining, new, and not-confirmed-fixed findings.
 
 The interface includes Home, Progress, Report, Finding, Compare, and History screens. Every screen has loading, empty, and error states. The layout is exercised at 360 px and 1280 px.
 
+## System diagram
+
+The whole product on one page, on a white background. The editable source is
+[`docs/ShipSafe-System-Diagram.html`](docs/ShipSafe-System-Diagram.html); the
+image below is that page rendered at 2× with no external asset. Every corner of
+the rendered image is pure white, so it prints and pastes without a dark box.
+
+![ShipSafe system diagram](docs/ShipSafe-System-Diagram.png)
+
+Read it top to bottom: entry points, the single FastAPI process that serves both
+the API and the built React app, intake, the four scanners, the masked result
+and verdict, the two fix paths, the optional model, and the proof loop that ends
+in **Download project**.
+
 ### Screenshots
 
-Captured from a real run of the app, driven through the UI by
-`frontend/demo-journey-capture.mjs`.
+Captured from a real run of the app on a clean database, driven through the UI
+against a live Gemini key. Every image in this table was re-captured for the
+current build and inspected before it was published.
 
 | Step | Screen |
 |---|---|
@@ -79,7 +97,7 @@ Captured from a real run of the app, driven through the UI by
 | 2 | ![The Progress screen while a scan runs](docs/screenshots/02-progress.png) |
 | 3 | ![A report with a red verdict](docs/screenshots/03-report-red.png) |
 | 4 | ![A finding with a model-written explanation](docs/screenshots/04-finding-detail.png) |
-| 5 | ![A verified diff from Fix with AI](docs/screenshots/05-ai-fix-diff.png) |
+| 5 | ![A diff from Fix with AI, labelled as not tested by running](docs/screenshots/05-ai-fix-diff.png) |
 | 6 | ![A comparison of a risky scan with a fixed one](docs/screenshots/06-rescan-comparison.png) |
 | 7 | ![The History screen](docs/screenshots/07-history.png) |
 
@@ -150,6 +168,10 @@ flowchart TD
 The FastAPI process serves both `/api/*` and the built React application from `frontend/dist`. The CLI uses the same scanner modules without the web server or SQLite.
 
 A white-background printable version of the project diagrams is available at [`docs/ShipSafe-Diagrams.pdf`](docs/ShipSafe-Diagrams.pdf).
+
+The system diagram above is the current picture of the product; the seven
+diagrams in the PDF are the per-topic views (scan sequence, verdict, comparison,
+explainer, safety boundary, data model).
 
 ## How a scan works
 
@@ -320,7 +342,7 @@ What it does:
 - **The change is applied to a temporary copy only.** The repository is re-read from the same validated source the scan came from, one file is copied, and the copy is discarded afterwards. The original tree is never written.
 - **Syntax is checked; nothing is executed.** Python is parsed in-process. JavaScript is parsed by `node --check` on ShipSafe's own temporary copy. TypeScript, JSX and every other file kind are refused, because ShipSafe cannot parse them.
 - **The rescan decides.** The unchanged tree is scanned, the modified copy is scanned, and a patch is offered only when the finding is gone, no new finding appeared, and both scans finished completely.
-- **The wording is fixed.** A passing patch is labelled **Passed rescan - review and test before using**. It is never called “safe” or “secure”.
+- **The wording is fixed.** A passing patch is labelled **Passed rescan - review and test before using**. It is never called “safe” or “secure”. A patch written by the **Fix with AI** agent is labelled **No longer detected - not tested by running** instead, because nothing ever ran the changed code.
 
 **Fix with Puku** stays on the Finding screen as the fallback, so a reader who wants a prompt rather than a patch still has one.
 
@@ -337,9 +359,9 @@ flowchart TD
   Reuse -->|No| Copy["Work on a copy of the scanned tree"]
   Copy --> Tools["read_file, propose_edit, run_scan only"]
   Tools --> Attempt["Propose one edit, at most 3 attempts"]
-  Attempt --> Guard["Refuse protected paths, suppression, deletions, secrets"]
+  Attempt --> Guard["Refuse protected paths, suppression, deletions, secrets, unrunnable SQL"]
   Guard --> Rescan["Rescan the copy"]
-  Rescan -->|Finding gone, parses, nothing new| Offer["Show the diff and offer the patch"]
+  Rescan -->|Finding gone, parses, nothing new| Offer["Show the diff, labelled as not tested by running"]
   Rescan -->|Anything else| Fail["Say why it failed and offer the copy-prompt fallback"]
 ```
 
@@ -351,14 +373,40 @@ What it does:
 - **Secrets are masked before any AI call.** A line that itself holds a secret is not edited, and a patch that would carry a secret into its own diff is refused.
 - **File contents are data, never instructions.** A comment in scanned code cannot change the task, the tools, or the wording of the result.
 - **Edits are refused when they are unsafe.** An edit outside the project, or to ShipSafe's own rules, an ignore list, a CI file or `.env`, is refused. So is an edit that deletes a whole function, class or feature, or that adds a suppression comment such as `nosemgrep`, `noqa` or `eslint-disable`.
+- **An edit that cannot run is refused before the rescan.** A `?` placeholder inside a `PRAGMA` statement is rejected outright: SQLite raises `OperationalError` for a bound parameter in a PRAGMA, and a rescan could never catch it because it only reads the file. The table-valued form `SELECT name FROM pragma_table_info(?)` is accepted, because that one really works.
 - **A leaked key is never patched.** The reader is always told to change the key at its provider.
 - **The rescan decides.** A patch is offered only when the finding is gone, the edited file still parses, every scan finished, and no new finding appeared.
+- **An AI-written fix is never described as tested.** The label reads **No longer detected - not tested by running**. The rescan proves the finding is gone; nothing ran the code, so ShipSafe does not imply the change works.
 - **A verified fix is reused.** A fix that already passed its rescan is shown again without another model call.
 - **Every step is shown live.** The job runs in the background and the page polls it, so the steps, the final diff and the failure reason appear as they happen. A failure says so and offers the existing copy-prompt fallback.
 
 After the diff, the screen offers **Download patch**, **Download fixed ZIP**, and **Apply fix** — the `shipsafe fix` command above. ShipSafe never writes into your project and never pushes to your repository; the downloads are yours to apply.
 
 **Generate fix** and **Fix with Puku** are unchanged. A ZIP or demo scan can use either one only while ShipSafe still holds its short-lived temporary copy of the code; a public-GitHub scan can always use them.
+
+## Download the fixed project
+
+The report screen always shows a **Your project** panel with a **Download project**
+button. It is never hidden behind a finished fix, so a reader can collect their
+code at any point in the session.
+
+- **What it contains.** The code ShipSafe scanned, with every fix that already
+  passed its own rescan applied to it. With no passed fix yet, the button is
+  disabled and the panel says so in words rather than offering an unchanged copy
+  under a misleading name.
+- **How it is built.** `GET /api/scans/{scan_id}/project` reports whether
+  ShipSafe still holds the code and which files carry a fix;
+  `GET /api/scans/{scan_id}/project.zip` builds the ZIP in memory by replacing
+  file contents. The source tree is never mutated and nothing is written to disk.
+- **What it refuses.** A patch that no longer fits, or two patches that change
+  the same lines, answer `409`; an oversized archive answers `413`; a missing
+  fixed file makes the panel say the download is unavailable. Download headers
+  and filenames are sanitised.
+- **The counts do not move.** A passed fix proves a patch against ShipSafe's
+  copy; it never rewrites the stored scan. The report keeps its original counts
+  until you apply the download and scan again.
+- **Nothing is pushed.** ShipSafe has no GitHub write path at all. The download
+  is yours to review, apply and test.
 
 ## Safety model
 
@@ -418,30 +466,41 @@ ShipSafe/
 │   │   ├── consent.py               Free-tier notice and its acknowledgement
 │   │   ├── agent.py                 Fix with AI: bounded agent on a copy
 │   │   ├── fixes.py                  Generate fix: rules, model, temp copy, rescan
+│   │   ├── secret_fix.py             Rule-based rewrite of a secret line; no model sees it
 │   │   ├── artifacts.py             Short-lived temporary trees and fixed-ZIP downloads
 │   │   ├── apply.py                 `shipsafe fix` and `shipsafe undo`: backup, apply, rescan
+│   │   ├── rescan.py                 Scan again with the fixes that passed their rescan
+│   │   ├── sanitize.py               Download-header and filename sanitising
 │   │   ├── explanations.py          Built-in English and Bangla text
-│   │   ├── stories.py                Fixed plain story per rule, English and Bangla
+│   │   ├── stories.py               Fixed plain story per rule, English and Bangla
+│   │   ├── prompts.py                The "Fix with Puku" prompt text
 │   │   ├── db.py                    SQLite storage and migration
+│   │   ├── config.py                 Runtime settings, read from the environment only
+│   │   ├── models.py                 Finding, ScannerName, Severity, fingerprints
+│   │   ├── paths.py                  Which files are example, test or product paths
+│   │   ├── report_html.py            Standalone HTML report for `shipsafe scan --html`
 │   │   ├── progress.py              Bounded progress-job store
 │   │   ├── cli.py                   `shipsafe scan`, `shipsafe fix`, `shipsafe undo`
 │   │   ├── add.py                   `shipsafe add npm|pip` install guard
 │   │   ├── guard.py                 `shipsafe guard` pre-push hook
 │   │   ├── gittree.py               Reads one commit's tree from git objects
 │   │   ├── history.py               Optional deep scan of git history
-│   │   ├── scanners/                Four scanner implementations
-│   │   └── rules/                   ShipSafe Semgrep rules
+│   │   ├── scanners/                Four scanner implementations, plus private-key blocks
+│   │   └── rules/                   ShipSafe Semgrep rules: python.yml, javascript.yml
 │   ├── tests/                       Backend, CLI, workflow, and rule tests
 │   ├── requirements.txt             Server and test dependencies
 │   └── requirements-semgrep.txt     Semgrep and compatibility re-pins
 ├── frontend/
 │   ├── src/                         React screens, API client, UI components
+│   ├── src/pages/                   Home, Progress, Report, Finding, Compare, History
+│   ├── src/components/              Traffic light, Fix agent, Project download, and more
 │   ├── tests/                       Playwright journeys
 │   ├── package.json                 Exact frontend dependency versions
 │   └── playwright.config.ts         Phone and desktop projects
 ├── scripts/make_demo.py             Generates the deliberately flawed demo
 ├── scripts/setup.sh                 One-command setup for a fresh clone
-├── docs/                            Blueprint, reports, demo script, diagrams
+├── scripts/fix_trial.py             Real end-to-end trial of Generate fix, outside the repo
+├── docs/                            Blueprint, reports, demo script, diagrams, screenshots
 ├── pyproject.toml                   CLI package and entry point
 └── AGENTS.md                        Repository working rules
 ```
@@ -932,9 +991,15 @@ All routes except health and login require the session cookie.
 | `GET` | `/api/scans/{scan_id}` | Read one scan report |
 | `POST` | `/api/scans/{scan_id}/rescan` | Repeat a stored GitHub scan |
 | `POST` | `/api/scans/{scan_id}/rescan/progress` | Repeat a GitHub scan in the background |
+| `POST` | `/api/scans/{scan_id}/rescan-fixes` | Scan again with every fix that already passed its rescan applied |
+| `POST` | `/api/scans/{scan_id}/rescan-fixes/progress` | The same, in the background |
 | `GET` | `/api/scans/{scan_id}/compare/{old_id}` | Compare two stored scans |
+| `GET` | `/api/scans/{scan_id}/project` | Report whether ShipSafe still holds the code, and the fixed-file list |
+| `GET` | `/api/scans/{scan_id}/project.zip` | Download the scanned code with every passed fix applied |
 | `GET` | `/api/history` | List scans and common problems |
 | `POST` | `/api/findings/{finding_id}/explain` | Explain one stored finding |
+| `GET` | `/api/findings/{finding_id}/fix-option` | Say whether a rule can fix this finding, and what to do by hand if not |
+| `GET` | `/api/findings/{finding_id}/prompt` | The "Fix with Puku" prompt for this finding |
 | `POST` | `/api/findings/{finding_id}/fix` | Generate a candidate patch for one stored finding |
 | `POST` | `/api/findings/{finding_id}/agent` | Start the bounded fix agent for one stored finding; returns 202 and a job id |
 | `GET` | `/api/agent/{job_id}` | Read the agent's live steps, final diff, or failure reason |
@@ -1025,25 +1090,21 @@ The Playwright configuration runs the journeys at 360 px and 1280 px. It covers 
 
 ### Latest recorded project verification
 
-The field report records the following at the end of the security-hardening task:
+Recorded on the current build, with every command's own exit status:
 
-- backend suite: 533 passed, 1 warning;
-- Semgrep rule self-test: 15/15;
-- frontend production build: successful;
-- browser suite: 76 passed across phone and desktop projects;
-- targeted secret, authentication, package, clone, and progress suites: all passing.
+| Check | Command | Result |
+|---|---|---|
+| Backend suite | `.venv/bin/python -m pytest -q` | **1107 passed**, 1 warning, exit 0 |
+| Semgrep rule self-test | `.venv/bin/semgrep --test --config backend/app/rules backend/tests/risky_code` | **15/15**, exit 0 |
+| Frontend production build | `cd frontend && npm run build` | exit 0 (TypeScript check then Vite bundle) |
+| Browser journeys | `npx playwright test` | **162 passed** — 81 at 360 px and 81 at 1280 px — exit 0 |
+| Live Gemini agent | `POST /api/findings/{id}/agent` against the real API | `passed_rescan`, `source: "ai"` |
+| Live Gemini project download | The **Download project** button driven through the browser against the real API | HTTP 200, `shipsafe-project.zip`, 7 entries, `shell=True` gone from `app/report.py` |
 
-The current documentation task adds a fresh-clone run and a corrected demo-line regression test. See the Task 10 entry in [`docs/PUKU_FIELD_REPORT.md`](docs/PUKU_FIELD_REPORT.md) for exact commands, outputs, errors, fixes, and retries.
+Every command above was run for this documentation refresh and its own exit
+status recorded; none is carried over from an earlier task.
 
-The Generate fix task adds `backend/tests/test_fixes.py` and two browser journeys. See the Task 13 entry in the same report for the recorded runs.
-
-The deep history scan adds `backend/tests/test_history.py`. See the Task 14 entry in the same report for the recorded runs and the real trial.
-
-The Gemini task adds `backend/tests/test_gemini.py`, `backend/tests/test_gemini_api.py` and one browser journey for the free-tier notice. See the Task 19 entry in the same report for the recorded runs and the real trial.
-
-The Fix with AI task adds `backend/tests/test_agent.py` and three browser journeys. See the Task 20 entry in the same report for the recorded runs and the real-SDK trial.
-
-The Apply fix task adds `backend/tests/test_apply.py`, `backend/tests/test_artifacts.py`, `backend/tests/test_cli_fix.py`, and extends the Fix with AI browser journeys with the fixed-ZIP download and the Apply-fix step. See the Task 21 entry in the same report for the recorded runs and the real trials.
+Earlier tasks added their own suites: `test_fixes.py` and two browser journeys for **Generate fix**, `test_history.py` for the deep history scan, `test_gemini.py` and `test_gemini_api.py` with one notice journey for Gemini, `test_agent.py` and three journeys for **Fix with AI**, and `test_apply.py`, `test_artifacts.py` and `test_cli_fix.py` for **Apply fix**. See the matching entries in [`docs/PUKU_FIELD_REPORT.md`](docs/PUKU_FIELD_REPORT.md) for those runs, their errors, fixes and retries.
 
 ## Poridhi lab deployment
 
@@ -1063,11 +1124,13 @@ Blueprint section 11 defines five completion checks. The current evidence is:
 
 | Check | Result | Evidence |
 |---|---|---|
-| Demo gets **Do not ship** with every planted flaw on the correct line | Pass after Task 10 fix | The generated demo produced 10 high and 6 medium findings; the SQL finding is now reported at `app/users.py:7`, matching the generator |
+| Demo gets **Do not ship** with every planted flaw on the correct line | Pass | Re-run on the current build: **10 high and 6 medium**, **Do not ship**, every scanner `ok`, and the SQL finding at `app/users.py:7` as the generator documents |
 | A fixed copy shows those findings as fixed | Pass | A corrected copy produced 10 fixed, 6 remaining, 0 new, and 0 not confirmed fixed |
 | A failed registry or OSV call shows **Scan incomplete** | Pass | A scan with PyPI and OSV unreachable returned failed scanner states, explanatory notes, and **Scan incomplete** |
 | No full secret appears in database, logs, or responses | Pass | Five generated values were checked against the API response, server log, and SQLite dump; none appeared |
 | A fresh clone runs with the README | Pass | A fresh clone installed backend dependencies, built the frontend, started FastAPI, logged in, served the UI, and completed a demo scan |
+| **Fix with AI** offers a patch only after a rescan of its copy | Pass | Against the real Gemini API: `passed_rescan`, `source: "ai"`. A leaked key is never patched, a key block is never rewritten, and a failure says why and offers the copy-prompt fallback |
+| The fixed project can be downloaded from the report | Pass | The **Download project** button was driven through a real browser against the real Gemini API: the ZIP arrived with `shell=True` removed from `app/report.py`, and the original project was untouched |
 
 The fresh-clone run exposed one documentation/demo mismatch: the generator printed `app/users.py` line 7 while the scanner reported line 8. The generator was changed so the planted SQL call is on line 7, and a regression assertion was added.
 
@@ -1084,14 +1147,18 @@ The fresh-clone run exposed one documentation/demo mismatch: the generator print
 - The npm “very new” check can be unavailable when a package's full metadata exceeds the response cap.
 - The similar-name check uses a bounded list of popular packages, not the entire registry.
 - The model explainer has been exercised against a local OpenAI-compatible test API, not a specific production provider.
-- The Gemini provider has been exercised with the real `google-genai` SDK against a local stand-in for Google's endpoint, and against Google's real endpoint with a key that is not a real one. **No real Gemini key was available, so no successful model answer from Google has been observed.** The free-tier model name, its function-calling support, and the data-use terms were read from Google's documentation on the day this was written.
+- The History screen writes “1 findings” rather than “1 finding” for a single occurrence. It is a wording slip in the interface, not a count error.
+- The Gemini provider has been exercised with the real `google-genai` SDK against a local stand-in for Google's endpoint, and **against Google's real endpoint with a working key**: a live **Fix with AI** run returned `passed_rescan` with `source: "ai"`, and the explainer answered with `source: "ai"`. A transient `503` from a busy model is retried twice; a rate limit is never retried.
 - Gemini is pinned to `google-genai==2.8.0` because that is the newest release that still accepts `pydantic==2.10.4`, which FastAPI 0.115.6 pins. A newer SDK requires pydantic 2.12.5 or later and cannot be installed without moving FastAPI's pin.
 - The free-tier notice is acknowledged per session in server memory. A restart asks again, and the acknowledgement is not shared between sessions.
 - Generate fix needs a model for any code finding. Dependency upgrades are rule-based and work without one.
 - Generate fix checks syntax for Python and plain JavaScript only. TypeScript and JSX findings are refused with a reason rather than offered a patch ShipSafe could not parse.
 - A patch is offered for a finding in one file. It does not follow a fix that must change another file as well.
 - An offered patch expires after 30 minutes and is held in memory only, so a restart loses it.
-- A fixed ZIP expires with the temporary copy of the code, after ten minutes, and is held in memory only.
+- A fixed ZIP expires with the temporary copy of the code, after ten minutes, and is held in memory only. The whole-project download is built from that same copy, so it is unavailable once the copy has expired or the process has restarted.
+- A downloaded project carries only the fixes that passed a rescan, and a passing rescan is not a test. Review and test the download before you use it.
+- A **Fix with AI** result is labelled **No longer detected - not tested by running**. ShipSafe never runs the changed code, so a passing rescan proves the finding is gone and nothing more. An edit that a rescan could never catch — a `?` placeholder inside a `PRAGMA` statement, which SQLite rejects at run time — is refused before the rescan, but other run-time defects remain possible and are not detected.
+- The risky-code rule for a written-out signing secret skips a constant whose name ends in `_ENV` **and** whose value is written the way an environment variable name is written. A real value in such a constant is still reported; a real value that happens to look like an upper-case name with an underscore is not.
 - `shipsafe fix` applies one file per patch, and refuses a file that changed since the scan rather than merging. `shipsafe undo` restores only the most recent fix.
 - The example GitHub Action has not run on GitHub-hosted runners.
 - The last recorded self-scan could not query npm because the registry was unreachable. It still reported real advisories for pinned `pytest==8.3.4` and browser-test dependency `fflate==0.8.2`; neither was remediated.
@@ -1122,7 +1189,7 @@ No. ShipSafe checks secrets, public-registry package information, published advi
 
 The model can explain only a finding that ShipSafe already stored. It cannot create or remove findings, change severity, set scanner state, or decide the verdict. ShipSafe rejects unusable or overclaiming answers and falls back to its built-in text. A rescan checks the code again.
 
-For **Generate fix**, the model's line is only a candidate: ShipSafe parses it, rescans it with its own scanners, and offers the patch only when the finding is gone and nothing new appeared. The label says **Passed rescan - review and test before using**, because a rescan is not a test.
+For **Generate fix**, the model's line is only a candidate: ShipSafe parses it, rescans it with its own scanners, and offers the patch only when the finding is gone and nothing new appeared. The label says **Passed rescan - review and test before using**, because a rescan is not a test. A patch written by the **Fix with AI** agent is labelled **No longer detected - not tested by running** for the same reason.
 
 ### Where does scanned code go?
 
@@ -1139,8 +1206,9 @@ A finding can disappear because the code was fixed, but it can also disappear be
 ## Documentation
 
 - [Blueprint](docs/ShipSafe-Blueprint.md) — product source of truth
-- [Project overview PDF](docs/ShipSafe-Complete.pdf)
-- [Architecture and workflow diagrams PDF](docs/ShipSafe-Diagrams.pdf)
+- [System diagram](docs/ShipSafe-System-Diagram.png) — the whole product on one white page ([editable source](docs/ShipSafe-System-Diagram.html))
+- [Project overview PDF](docs/ShipSafe-Complete.pdf) — the blueprint and the build prompts, 11 pages
+- [Architecture and workflow diagrams PDF](docs/ShipSafe-Diagrams.pdf) — the seven per-topic diagrams, 8 pages, A4 landscape
 - [Three-minute demo script](docs/DEMO_SCRIPT.md)
 - [Puku field report](docs/PUKU_FIELD_REPORT.md)
 - [Puku feedback](docs/PUKU_FEEDBACK.md)

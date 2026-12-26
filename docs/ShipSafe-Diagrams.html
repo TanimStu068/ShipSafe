@@ -34,7 +34,7 @@
 </head>
 <body>
 <h1>ShipSafe architecture and workflow diagrams</h1>
-<p>White-background print edition of the seven diagrams in the project README. The README contains the Mermaid source for each diagram.</p>
+<p>White-background print edition of the seven diagrams in the project README. The README contains the Mermaid source for each diagram. The one-page system diagram is at <code>docs/ShipSafe-System-Diagram.png</code>.</p>
 
 <section>
 <h2>1. System architecture</h2>
@@ -57,6 +57,7 @@
   </div>
 </div>
 <div class="flow"><div class="box">Stored finding</div><div class="arrow">→</div><div class="box">Optional explainer</div><div class="arrow">→</div><div class="box">OpenAI-compatible model API</div></div>
+<div class="flow"><div class="box">Scanned tree in memory</div><div class="arrow">→</div><div class="box">Apply every passed fix</div><div class="arrow">→</div><div class="box terminal">Download project<small>ZIP built in memory, nothing pushed</small></div></div>
 </section>
 
 <section>
@@ -115,7 +116,7 @@
   <div class="box decision">Answer usable?</div><div class="arrow">→</div>
   <div class="column"><div class="box terminal">Model text</div><div class="box terminal">ShipSafe built-in text</div></div>
 </div>
-<p class="note">The explainer can write prose for an existing finding. It cannot alter findings, counts, scanner states, coverage, or the verdict.</p>
+<p class="note">The explainer can write prose for an existing finding. It cannot alter findings, counts, scanner states, coverage, or the verdict. With Gemini, a 5xx from a busy model is retried twice, two seconds apart, up to three attempts; a rate limit and a client error are never retried, and neither the key nor the request is ever logged. A fix written by the model is labelled “No longer detected - not tested by running”.</p>
 </section>
 
 <section>
@@ -128,6 +129,7 @@
     <div class="box">Never execute or install</div>
     <div class="box">Use only ShipSafe rules</div>
     <div class="box">Mask every detected secret</div>
+    <div class="box">Never rewrite a key block</div>
   </div><div class="arrow">→</div>
   <div class="column"><div class="box">Store masked snippets</div><div class="box">Return masked findings</div><div class="box terminal">Render source as text</div></div>
 </div>

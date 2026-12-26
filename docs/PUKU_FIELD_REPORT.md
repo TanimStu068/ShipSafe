@@ -3428,3 +3428,159 @@ against ShipSafe's copy and never rewrites the scan.
   local pre-push hook that blocks a push carrying a high or critical finding.
   Adding a push needs a stored write-scope token, a branch, and a decision
   between pushing and opening a pull request.
+
+## Task 24 - Documentation refresh: current evidence, white-background diagram, recaptured screenshots
+
+**Model:** Claude Opus 4.8
+
+**What was asked**
+Test everything, then rewrite the README, generate a final system diagram on a
+white background, re-capture the final screenshots, add both to the README,
+update every other document, change no code, and commit and push.
+
+**What was run**
+
+Every command below was run for this refresh, and each result is that run's own
+exit status. No code was changed.
+
+```
+.venv/bin/python -m pytest -q
+  1107 passed, 1 warning in 82.69s
+  PYTEST_EXIT=0
+
+.venv/bin/semgrep --test --metrics=off --config backend/app/rules backend/tests/risky_code
+  15/15: all tests passed
+  SEMGREP_EXIT=0
+
+cd frontend && npm run build
+  tsc --noEmit && vite build; 37 modules transformed
+  BUILD_EXIT=0
+
+cd frontend && SHIPSAFE_BASE_URL=http://127.0.0.1:8180 APP_PASSWORD="[REDACTED]" npx playwright test
+  162 passed (2.4m); 81 at 360 px and 81 at 1280 px
+  PW_EXIT=0
+```
+
+The browser suite ran against a server started on the current code with no AI
+key, because that is the configuration most readers will have.
+
+**What was captured**
+
+`frontend/.verify-tmp/final-capture.mjs` drove a real browser against a clean
+database and a live Gemini key on port 8342:
+
+```
+captured ../docs/screenshots/01-home.png
+captured ../docs/screenshots/02-progress.png
+captured ../docs/screenshots/03-report-red.png
+captured ../docs/screenshots/04-finding-detail.png
+captured ../docs/screenshots/05-ai-fix-diff.png
+captured ../docs/screenshots/07-history.png
+captured ../docs/screenshots/06-rescan-comparison.png
+CAPTURE_EXIT=0
+```
+
+**What was inspected**
+
+All seven images and the diagram were looked at, not merely written. What each
+one actually shows:
+
+- `01-home.png` - logged-in Home: GitHub URL field, ZIP upload, **Try a
+  vulnerable app**, the four checks, and the sentence that a scan covers only
+  what those four checks look at.
+- `02-progress.png` - 6 of 8 steps finished on a real 1,500-file ZIP, with
+  **Analyzing risky code** and **Preparing your report** still running, and the
+  per-scanner list underneath.
+- `03-report-red.png` - **Do not ship**, 16 findings (0 critical, 10 high,
+  6 medium), all four scanners finished, the **Your project** panel with
+  **Download project**, masked secret values, and every finding labelled a
+  planted flaw.
+- `04-finding-detail.png` - the masked line, the fixed story with the
+  English/Bangla toggle, a Gemini-written "Why it matters" attributed to
+  `gemini-3.5-flash-lite` with the note that it does not decide the verdict,
+  and all three fix paths.
+- `05-ai-fix-diff.png` - the label **No longer detected - not tested by
+  running**, the diff, **Download patch** and **Download fixed ZIP**, and the
+  `shipsafe fix` instructions.
+- `06-rescan-comparison.png` - **Do not ship** to **No known issues found**,
+  Fixed 1, and all four buckets with their explanations.
+- `07-history.png` - four scans, newest first, and the most common problems.
+
+**One defect found, and not fixed**
+
+The History screen writes "1 findings" instead of "1 finding" for a single
+occurrence. It is a wording slip, not a count error. The instruction for this
+task was to change no code, so it was recorded in the README's known limitations
+instead of corrected.
+
+**Whole-project download, driven through the browser against a live model**
+
+Task 23 recorded that this journey had only been run against the API. It has now
+been run through the UI, with `frontend/.verify-tmp/browser-download.mjs`:
+
+```
+report ready
+fix with AI finished
+download link: /api/scans/171a817a2c4e40b3a77a799fc9875af6/project.zip
+downloaded shipsafe-project.zip 1589 bytes
+entries: 7
+has app/report.py: true
+shell=True still in the downloaded file: false
+BD_EXIT=0
+```
+
+The downloaded `app/report.py` carried the list form of the call and no
+`shell=True`. The original project was never touched.
+
+**System diagram**
+
+`docs/ShipSafe-System-Diagram.html` was rendered to
+`docs/ShipSafe-System-Diagram.png` by `frontend/.verify-tmp/render-diagram.mjs`
+at 2x scale:
+
+```
+rendered docs/ShipSafe-System-Diagram.png 1600 x 989.875
+RENDER_EXIT=0
+```
+
+The image is 3200 x 1980. All four corners and both top and bottom centre
+pixels read `srgb(255,255,255)`, so the background is white and not a near-white
+tint. The diagram gained one box, **Download project**, in the proof lane.
+
+**Documents regenerated**
+
+- `docs/ShipSafe-Diagrams.pdf` from `docs/ShipSafe-Diagrams.html`: 85,796 bytes,
+  8 pages, A4 landscape, producer `Skia/PDF m161`.
+- `docs/ShipSafe-Complete.pdf` from `docs/ShipSafe-Blueprint.md` and
+  `docs/ShipSafe-Prompts.md`: 90,085 bytes, 11 pages, A4 portrait, producer
+  `Skia/PDF m161`. This PDF had been stale: its original generation method was
+  not found and it predated the newer label and PRAGMA wording. ReportLab and
+  Python Markdown are not installed and this task must not install anything, so
+  `frontend/.verify-tmp/render-complete-pdf.mjs` converts the two markdown
+  sources to HTML in memory and prints them with Chromium. `pdftotext` now finds
+  both "PRAGMA" and "not tested by running" in the result.
+
+**Errors**
+
+1. `semgrep --validate` was tried first and was not the right subcommand for a
+   rule self-test; the binary is `.venv/bin/semgrep`, not on `PATH`. The real
+   command is `--test` against `backend/tests/risky_code`.
+2. The first `pytest` run reported its result as inconclusive because the outer
+   pipeline covered the exit status. It was re-run with its own status captured
+   to a file, which returned 0.
+3. Reading a tall screenshot through the image viewer gave no usable pixels, so
+   the tall images were split into crops with ImageMagick and read as text with
+   `tesseract` as well as viewed directly.
+4. The first attempt to view an image in the browser used a `file://` URL, which
+   is refused; the `docs/` folder was served over HTTP on a scratch port instead.
+
+**Not done, or worth knowing**
+
+- **Source coverage was not established.** The verification runs report that a
+  tracked source revision was unavailable, so no repository-wide source-coverage
+  claim is made here.
+- **No Mermaid rendering check.** The nine Mermaid blocks in the README passed a
+  textual sanity check only.
+- **The example GitHub Action still has not run on GitHub-hosted runners**, and
+  the Poridhi Load Balancer deployment is unobserved: this machine has no `wt0`
+  interface.
