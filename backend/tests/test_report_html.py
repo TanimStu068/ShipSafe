@@ -177,6 +177,38 @@ def test_the_history_section_is_shown_only_when_history_was_scanned() -> None:
     assert "A limit stopped the walk." in html
 
 
+def test_a_finding_keeps_its_severity_rule_and_location_together() -> None:
+    """Findings are stacked cards, so a narrow screen never squeezes a column.
+
+    A table looked fine at desktop width and collapsed to one letter per line
+    at 360 px. Each card therefore carries its own labels.
+    """
+    html = render_html_report(report(), MOMENT)
+    assert "<table" not in html
+    assert '<ul class="findings">' in html
+    for label in ("Location", "aws-access-key-id", "app/config.py:1"):
+        assert label in html
+
+
+def test_a_history_finding_keeps_its_commit_and_location() -> None:
+    item = {
+        "severity": "high",
+        "rule": "aws-access-key-id",
+        "commit_short": "abc1234",
+        "file": "app/config.py",
+        "line": 2,
+        "masked_snippet": 'AWS_KEY = "[REDACTED]"',
+    }
+    html = render_html_report(
+        report(history={"scanned": True, "complete": True, "commits_scanned": 1,
+                        "notes": [], "findings": [item]}),
+        MOMENT,
+    )
+    assert "<table" not in html
+    for label in ("Commit", "abc1234", "Location", "app/config.py:2"):
+        assert label in html
+
+
 # --- The command path -------------------------------------------------------
 
 

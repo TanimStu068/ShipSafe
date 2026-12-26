@@ -130,15 +130,22 @@ p { margin: 0; }
 ul.bullets { margin: 0; padding-left: 1.1rem; color: var(--text-2);
   font-size: .9rem; }
 ul.bullets li { margin: .25rem 0; }
-table { width: 100%; border-collapse: collapse; font-size: .85rem; }
-th, td { text-align: left; vertical-align: top; padding: .55rem .6rem;
-  border-bottom: 1px solid var(--line); }
-th { color: var(--muted); font-weight: 600; font-size: .72rem;
-  letter-spacing: .06em; text-transform: uppercase; }
-tr:last-child td { border-bottom: 0; }
+/* Findings are stacked cards, not a table: every row keeps its severity, rule,
+   location and masked line on their own readable line at any width, so a long
+   path never has to be squeezed into a column. */
+.findings { list-style: none; margin: 0; padding: 0; display: flex;
+  flex-direction: column; gap: .6rem; }
+.findings > li { background: var(--panel-2); border: 1px solid var(--line);
+  border-radius: 10px; padding: .7rem .8rem; display: flex; flex-direction: column;
+  gap: .35rem; }
+.findings .head { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.findings .rule { font-weight: 600; font-size: .9rem; }
+/* A label written before the value, so the stack reads without column headers. */
+.findings .label { color: var(--muted); font-size: .72rem; font-weight: 600;
+  letter-spacing: .06em; text-transform: uppercase; margin-right: .35rem; }
 pre { margin: 0; white-space: pre-wrap; word-break: break-word;
   font-family: var(--mono); font-size: .78rem; }
-td .snippet { background: var(--bg); border: 1px solid var(--line);
+.snippet { background: var(--bg); border: 1px solid var(--line);
   border-radius: 6px; padding: .35rem .5rem; display: block; }
 footer { color: var(--muted); font-size: .8rem; }
 @media print { body { background: #fff; color: #111; }
@@ -404,6 +411,7 @@ def _list(items: Sequence[str], empty: str) -> str:
 
 
 def _findings_table(findings: Sequence[Any]) -> str:
+    """Every finding as a stacked card: severity, rule, location, masked line."""
     rows: list[str] = []
     for item in findings:
         if not isinstance(item, Mapping):
@@ -411,20 +419,20 @@ def _findings_table(findings: Sequence[Any]) -> str:
         severity = str(item.get("severity", ""))
         location = f"{item.get('file', '')}:{item.get('line', '')}"
         rows.append(
-            "<tr>"
-            f'<td><span class="badge" data-tone="{html.escape(SEVERITY_TONE.get(severity, "accent"))}">'
-            f"{html.escape(severity)}</span></td>"
-            f"<td>{html.escape(str(item.get('rule', '')))}</td>"
-            f'<td class="mono">{html.escape(location)}</td>'
-            f'<td><pre class="snippet"><code>{html.escape(str(item.get("masked_snippet", "")))}'
-            "</code></pre></td>"
-            "</tr>"
+            "<li>"
+            '<div class="head">'
+            f'<span class="badge" data-tone="{html.escape(SEVERITY_TONE.get(severity, "accent"))}">'
+            f"{html.escape(severity)}</span>"
+            f'<span class="rule">{html.escape(str(item.get("rule", "")))}</span>'
+            "</div>"
+            '<div class="mono">'
+            '<span class="label">Location</span>'
+            f"{html.escape(location)}</div>"
+            f'<pre class="snippet"><code>{html.escape(str(item.get("masked_snippet", "")))}'
+            "</code></pre>"
+            "</li>"
         )
-    header = (
-        "<tr><th>Severity</th><th>Rule</th><th>Location</th>"
-        "<th>Masked source line</th></tr>"
-    )
-    return f"<table>{header}{''.join(rows)}</table>"
+    return f'<ul class="findings">{"".join(rows)}</ul>'
 
 
 def _history_section(history: Mapping[str, Any]) -> str:
@@ -446,21 +454,23 @@ def _history_section(history: Mapping[str, Any]) -> str:
         if not isinstance(item, Mapping):
             continue
         severity = str(item.get("severity", ""))
+        location = f"{item.get('file', '')}:{item.get('line', '')}"
         rows.append(
-            "<tr>"
-            f'<td><span class="badge" data-tone="{html.escape(SEVERITY_TONE.get(severity, "accent"))}">'
-            f"{html.escape(severity)}</span></td>"
-            f"<td>{html.escape(str(item.get('rule', '')))}</td>"
-            f'<td class="mono">{html.escape(str(item.get("commit_short", "")))}</td>'
-            f'<td class="mono">{html.escape(str(item.get("file", "")))}:'
-            f"{html.escape(str(item.get('line', '')))}</td>"
-            f'<td><pre class="snippet"><code>{html.escape(str(item.get("masked_snippet", "")))}'
-            "</code></pre></td>"
-            "</tr>"
+            "<li>"
+            '<div class="head">'
+            f'<span class="badge" data-tone="{html.escape(SEVERITY_TONE.get(severity, "accent"))}">'
+            f"{html.escape(severity)}</span>"
+            f'<span class="rule">{html.escape(str(item.get("rule", "")))}</span>'
+            "</div>"
+            '<div class="mono">'
+            '<span class="label">Commit</span>'
+            f'{html.escape(str(item.get("commit_short", "")))}</div>'
+            '<div class="mono">'
+            '<span class="label">Location</span>'
+            f"{html.escape(location)}</div>"
+            f'<pre class="snippet"><code>{html.escape(str(item.get("masked_snippet", "")))}'
+            "</code></pre>"
+            "</li>"
         )
-    header = (
-        "<tr><th>Severity</th><th>Rule</th><th>Commit</th><th>Location</th>"
-        "<th>Masked source line</th></tr>"
-    )
-    parts.append(f"<table>{header}{''.join(rows)}</table>")
+    parts.append(f'<ul class="findings">{"".join(rows)}</ul>')
     return "".join(parts)
