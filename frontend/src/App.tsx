@@ -10,7 +10,7 @@ import {
   type Health,
 } from "./api";
 import { LoginScreen } from "./components/LoginScreen";
-import { Button, ErrorBlock, LoadingBlock } from "./components/ui";
+import { Button, ErrorBlock, Icon, LoadingBlock } from "./components/ui";
 import { CompareScreen } from "./pages/CompareScreen";
 import { FindingScreen } from "./pages/FindingScreen";
 import { HistoryScreen } from "./pages/HistoryScreen";
@@ -205,149 +205,214 @@ export default function App() {
   const progressRescan = route.name === "progress" ? rescanOf : null;
   const following = progressInput !== null || progressRescan !== null;
 
+  const nav = {
+    route,
+    busy,
+    showNav: view.kind === "ready",
+    onHome: () => navigate({ name: "home" }),
+    onHistory: () => navigate({ name: "history" }),
+    onLogout: () => void handleLogout(),
+  };
+
   return (
-    <div className="mx-auto flex min-h-screen w-full max-w-3xl flex-col gap-6 px-4 py-8 sm:px-5 sm:py-10">
-      <TopBar
-        showLogout={view.kind === "ready"}
-        busy={busy}
-        onHome={() => navigate({ name: "home" })}
-        onHistory={() => navigate({ name: "history" })}
-        onLogout={() => void handleLogout()}
-      />
+    <div className="ss-shell">
+      <Sidebar {...nav} />
+      <div className="ss-column">
+        <TopBar {...nav} />
+        <main className="ss-main">
+          {view.kind === "loading" && <LoadingBlock label="Checking the server…" />}
 
-      {view.kind === "loading" && <LoadingBlock label="Checking the server…" />}
+          {view.kind === "error" && (
+            <ErrorBlock
+              title="Server unreachable"
+              detail={view.message}
+              onRetry={() => void refresh()}
+            />
+          )}
 
-      {view.kind === "error" && (
-        <ErrorBlock
-          title="Server unreachable"
-          detail={view.message}
-          onRetry={() => void refresh()}
-        />
-      )}
+          {view.kind === "login" && (
+            <LoginScreen
+              busy={busy}
+              loginConfigured={view.loginConfigured}
+              reason={view.reason}
+              onSubmit={handleLogin}
+            />
+          )}
 
-      {view.kind === "login" && (
-        <LoginScreen
-          busy={busy}
-          loginConfigured={view.loginConfigured}
-          reason={view.reason}
-          onSubmit={handleLogin}
-        />
-      )}
+          {view.kind === "ready" && route.name === "home" && (
+            <HomeScreen
+              busy={busy}
+              onScan={startScan}
+              onOpenHistory={() => navigate({ name: "history" })}
+              onTryDemo={() => void tryDemo()}
+              demoBusy={demoBusy}
+              demoProblem={demoProblem}
+            />
+          )}
 
-      {view.kind === "ready" && route.name === "home" && (
-        <HomeScreen
-          busy={busy}
-          onScan={startScan}
-          onOpenHistory={() => navigate({ name: "history" })}
-          onTryDemo={() => void tryDemo()}
-          demoBusy={demoBusy}
-          demoProblem={demoProblem}
-        />
-      )}
+          {view.kind === "ready" && route.name === "progress" && following && (
+            <ProgressScreen
+              key={attempt}
+              input={progressInput ?? undefined}
+              rescanOf={progressRescan ?? undefined}
+              onDone={(scanId) => navigate({ name: "report", scanId })}
+              onCancelled={() => navigate({ name: "home" })}
+              onRetry={() => setAttempt((value) => value + 1)}
+              onUploadInstead={() => navigate({ name: "home" })}
+              onLoggedOut={() => void refresh()}
+            />
+          )}
 
-      {view.kind === "ready" && route.name === "progress" && following && (
-        <ProgressScreen
-          key={attempt}
-          input={progressInput ?? undefined}
-          rescanOf={progressRescan ?? undefined}
-          onDone={(scanId) => navigate({ name: "report", scanId })}
-          onCancelled={() => navigate({ name: "home" })}
-          onRetry={() => setAttempt((value) => value + 1)}
-          onUploadInstead={() => navigate({ name: "home" })}
-          onLoggedOut={() => void refresh()}
-        />
-      )}
+          {view.kind === "ready" && route.name === "progress" && !following && (
+            <ErrorBlock
+              title="No scan to follow"
+              detail="This scan was started in another tab or the page was reloaded. Check History for the result."
+              onRetry={() => navigate({ name: "history" })}
+              retryLabel="Open History"
+            />
+          )}
 
-      {view.kind === "ready" && route.name === "progress" && !following && (
-        <ErrorBlock
-          title="No scan to follow"
-          detail="This scan was started in another tab or the page was reloaded. Check History for the result."
-          onRetry={() => navigate({ name: "history" })}
-          retryLabel="Open History"
-        />
-      )}
+          {view.kind === "ready" && route.name === "report" && (
+            <ReportScreen
+              scanId={route.scanId}
+              onOpenFinding={(findingId) =>
+                navigate({ name: "finding", scanId: route.scanId, findingId })
+              }
+              onRescan={startRescan}
+              onCompare={openCompare}
+              onNewScan={() => navigate({ name: "home" })}
+              onOpenHistory={() => navigate({ name: "history" })}
+              onLoggedOut={() => void refresh()}
+            />
+          )}
 
-      {view.kind === "ready" && route.name === "report" && (
-        <ReportScreen
-          scanId={route.scanId}
-          onOpenFinding={(findingId) =>
-            navigate({ name: "finding", scanId: route.scanId, findingId })
-          }
-          onRescan={startRescan}
-          onCompare={openCompare}
-          onNewScan={() => navigate({ name: "home" })}
-          onOpenHistory={() => navigate({ name: "history" })}
-          onLoggedOut={() => void refresh()}
-        />
-      )}
+          {view.kind === "ready" && route.name === "compare" && (
+            <CompareScreen
+              scanId={route.scanId}
+              oldId={route.oldId}
+              onBackToReport={(scanId) => navigate({ name: "report", scanId })}
+              onNewScan={() => navigate({ name: "home" })}
+              onLoggedOut={() => void refresh()}
+            />
+          )}
 
-      {view.kind === "ready" && route.name === "compare" && (
-        <CompareScreen
-          scanId={route.scanId}
-          oldId={route.oldId}
-          onBackToReport={(scanId) => navigate({ name: "report", scanId })}
-          onNewScan={() => navigate({ name: "home" })}
-          onLoggedOut={() => void refresh()}
-        />
-      )}
+          {view.kind === "ready" && route.name === "finding" && (
+            <FindingScreen
+              scanId={route.scanId}
+              findingId={route.findingId}
+              onBack={() => navigate({ name: "report", scanId: route.scanId })}
+              onLoggedOut={() => void refresh()}
+            />
+          )}
 
-      {view.kind === "ready" && route.name === "finding" && (
-        <FindingScreen
-          scanId={route.scanId}
-          findingId={route.findingId}
-          onBack={() => navigate({ name: "report", scanId: route.scanId })}
-          onLoggedOut={() => void refresh()}
-        />
-      )}
+          {view.kind === "ready" && route.name === "history" && (
+            <HistoryScreen
+              onOpenScan={(scanId) => navigate({ name: "report", scanId })}
+              onRescan={startRescan}
+              onCompare={openCompare}
+              onNewScan={() => navigate({ name: "home" })}
+              onLoggedOut={() => void refresh()}
+            />
+          )}
 
-      {view.kind === "ready" && route.name === "history" && (
-        <HistoryScreen
-          onOpenScan={(scanId) => navigate({ name: "report", scanId })}
-          onRescan={startRescan}
-          onCompare={openCompare}
-          onNewScan={() => navigate({ name: "home" })}
-          onLoggedOut={() => void refresh()}
-        />
-      )}
-
-      <footer className="mt-auto pt-6 text-sm text-[#9FB0CC]">
-        ShipSafe reads your code. It never installs its packages and never runs it.
-      </footer>
+          <footer className="ss-help mt-auto pt-2">
+            ShipSafe reads your code. It never installs its packages and never runs it.
+          </footer>
+        </main>
+      </div>
     </div>
   );
 }
 
-function TopBar({
-  showLogout,
-  busy,
-  onHome,
-  onHistory,
-  onLogout,
-}: {
-  showLogout: boolean;
+type NavProps = {
+  route: Route;
   busy: boolean;
+  showNav: boolean;
   onHome: () => void;
   onHistory: () => void;
   onLogout: () => void;
-}) {
+};
+
+function Brand({ onHome }: { onHome: () => void }) {
   return (
-    <header className="flex flex-wrap items-center justify-between gap-3">
-      <button
-        type="button"
-        onClick={onHome}
-        className="text-left text-2xl font-bold tracking-tight sm:text-3xl"
-      >
-        ShipSafe
-      </button>
-      {showLogout && (
-        <nav aria-label="Main" className="flex flex-wrap items-center gap-2">
-          <Button variant="quiet" onClick={onHome} disabled={busy}>
-            Home
+    <button type="button" onClick={onHome} className="ss-brand">
+      <Icon name="shield" />
+      ShipSafe
+    </button>
+  );
+}
+
+/** The fixed sidebar at desktop width. */
+function Sidebar({ route, busy, showNav, onHome, onHistory, onLogout }: NavProps) {
+  return (
+    <aside className="ss-sidebar" aria-label="Sections">
+      <div className="mb-4">
+        <Brand onHome={onHome} />
+      </div>
+      {showNav && (
+        <nav aria-label="Main navigation" className="flex flex-col gap-1">
+          <button
+            type="button"
+            className="ss-nav-link"
+            onClick={onHome}
+            disabled={busy}
+            aria-current={route.name === "home" ? "page" : undefined}
+          >
+            <Icon name="plus" />
+            New scan
+          </button>
+          <button
+            type="button"
+            className="ss-nav-link"
+            onClick={onHistory}
+            disabled={busy}
+            aria-current={route.name === "history" ? "page" : undefined}
+          >
+            <Icon name="clock" />
+            History
+          </button>
+          <button
+            type="button"
+            className="ss-nav-link mt-auto"
+            onClick={onLogout}
+            disabled={busy}
+          >
+            <Icon name="logout" />
+            Log out
+          </button>
+        </nav>
+      )}
+    </aside>
+  );
+}
+
+/** The compact bar at phone width, where the sidebar is hidden. */
+function TopBar({ route, busy, showNav, onHome, onHistory, onLogout }: NavProps) {
+  return (
+    <header className="ss-topbar">
+      <Brand onHome={onHome} />
+      {showNav && (
+        <nav aria-label="Compact navigation" className="ss-row">
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={onHome}
+            disabled={busy}
+            icon="plus"
+            aria-current={route.name === "home" ? "page" : undefined}
+          >
+            New scan
           </Button>
-          <Button variant="quiet" onClick={onHistory} disabled={busy}>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={onHistory}
+            disabled={busy}
+            icon="clock"
+          >
             History
           </Button>
-          <Button variant="quiet" onClick={onLogout} disabled={busy}>
+          <Button variant="ghost" size="sm" onClick={onLogout} disabled={busy} icon="logout">
             Log out
           </Button>
         </nav>

@@ -148,6 +148,10 @@ test.describe("States", () => {
   test("A failed explanation shows an error with a retry", async ({ page }) => {
     await scanZip(page, riskyZip());
     await page.getByRole("button", { name: /Open finding/ }).first().click();
+    // Wait for the English explanation to arrive before intercepting, so the
+    // request that fails is the Bangla one this test asks for rather than the
+    // first request the screen makes when it opens.
+    await expect(page.locator("p", { hasText: /With shell=True/ })).toBeVisible();
 
     let attempts = 0;
     await page.route("**/api/findings/*/explain", (route) => {
@@ -164,7 +168,11 @@ test.describe("States", () => {
 
     await page.getByRole("button", { name: "বাংলা" }).click();
     await expect(page.getByText("The explanation could not be loaded.")).toBeVisible();
-    await expect(page.getByRole("alert")).toContainText("The explanation service is down.");
+    // Scoped to the alert that carries the server's own message, because the
+    // screen can show more than one alert at once.
+    await expect(
+      page.getByRole("alert").filter({ hasText: "The explanation service is down." }),
+    ).toBeVisible();
 
     await page.getByRole("button", { name: "Try again" }).click();
     await expect(page.getByText(/shell=True থাকলে/)).toBeVisible();

@@ -9,7 +9,7 @@ import {
 } from "../priority";
 
 /**
- * The traffic light for a report.
+ * The traffic light for a report, restyled for the design system.
  *
  * The lit lamp carries an icon and a word as well as a colour, so the verdict
  * is readable without colour. Green is "No known issues found" and never a
@@ -18,11 +18,11 @@ import {
 export function TrafficLight({ verdict }: { verdict: string }) {
   const lit = verdictLight(verdict);
   return (
-    <div className="flex flex-wrap items-center gap-4">
+    <div className="ss-row" style={{ gap: "var(--ss-4)" }}>
       <div
         role="img"
         aria-label={`Traffic light: ${LIGHT_NAME[lit]}. ${LIGHT_TEXT[lit]}.`}
-        className="flex flex-col gap-2 rounded-lg border border-[#22304D] bg-[#0B1220] p-2"
+        className="flex flex-col gap-2 rounded-[var(--ss-radius)] border border-[var(--ss-line)] bg-[var(--ss-bg)] p-2"
       >
         {LIGHTS.map((light) => (
           <span
@@ -30,7 +30,7 @@ export function TrafficLight({ verdict }: { verdict: string }) {
             data-light={light}
             data-lit={light === lit ? "true" : "false"}
             aria-hidden="true"
-            className="block h-6 w-6 rounded-full border"
+            className="block h-5 w-5 rounded-full border"
             style={{
               borderColor: LIGHT_COLOUR[light],
               backgroundColor: light === lit ? LIGHT_COLOUR[light] : "transparent",
@@ -39,7 +39,7 @@ export function TrafficLight({ verdict }: { verdict: string }) {
           />
         ))}
       </div>
-      <p className="flex flex-col gap-1">
+      <p className="flex min-w-0 flex-col gap-1">
         <span
           className="text-2xl font-bold sm:text-3xl"
           style={{ color: LIGHT_COLOUR[lit] }}
@@ -49,7 +49,7 @@ export function TrafficLight({ verdict }: { verdict: string }) {
           </span>
           {LIGHT_TEXT[lit]}
         </span>
-        <span className="text-sm text-[#9FB0CC]">{LIGHT_NAME[lit]} light</span>
+        <span className="ss-body-2">{LIGHT_NAME[lit]} light</span>
       </p>
     </div>
   );
@@ -69,3 +69,4 @@ export function TrafficLightDot({ verdict }: { verdict: string }) {
     />
   );
 }
+

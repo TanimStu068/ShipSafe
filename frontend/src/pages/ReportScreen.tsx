@@ -1,40 +1,50 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
-  getLanguages,
   getHistory,
-  isPlantedDemo,
+  getLanguages,
   type Finding,
   type HistoryEntry,
   type ScanReport,
 } from "../api";
 import { FixAgent } from "../components/FixAgent";
+import { FindingDetail } from "../components/FindingDetail";
+import { SEVERITY_COLOUR, SeverityDonut } from "../components/Charts";
+import { TrafficLight } from "../components/TrafficLight";
 import {
+  Alert,
   Button,
   CodeText,
   EmptyBlock,
   ErrorBlock,
   FileKindBadge,
   Heading,
+  Icon,
   IncompleteBadge,
   LoadingBlock,
   Panel,
   SCANNER_LABEL,
   SCANNER_ORDER,
   ScannerBadge,
-  ScannerStateRow,
+  ScannerCard,
   SEVERITY_LABEL,
   SEVERITY_ORDER,
   SeverityBadge,
   VERDICT_HELP,
 } from "../components/ui";
-import { TrafficLight } from "../components/TrafficLight";
+import { snippetCode, snippetDetail } from "../snippet";
 import {
+  NO_FILTERS,
+  PAGE_SIZE,
   countInTestOrExample,
-  groupRepeatedFindings,
+  filterFindings,
+  groupByFile,
+  isFiltered,
+  paginate,
   splitFixFirst,
-  type FindingGroup,
+  type FindingFilters,
+  type FileGroup,
 } from "../priority";
-import { useScanReport } from "./ProgressScreen";
+import { useScanReport } from "../useScanReport";
 
 type ReportProps = {
   scanId: string;
@@ -48,7 +58,18 @@ type ReportProps = {
   onLoggedOut: () => void;
 };
 
-/** The Report screen: a large verdict, the counts, then findings worst first. */
+/**
+ * The Report screen.
+ *
+ * A verdict card, a summary row, the three findings most worth acting on, and
+ * then every remaining finding in a searchable, filterable list grouped by
+ * file. A finding opens in a side panel, so the reader keeps their place in
+ * the list; the full finding screen is one button away.
+ *
+ * Nothing here hides a finding or changes a severity. The summary counts the
+ * whole scan, a filter only narrows what is on screen, and a file that looks
+ * like test or example data is labelled rather than removed.
+ */
 export function ReportScreen({
   scanId,
   onOpenFinding,
@@ -58,8 +79,9 @@ export function ReportScreen({
   onOpenHistory,
   onLoggedOut,
 }: ReportProps) {
-  const { report, error, loading, retry } = useScanReport(scanId);
+  const { report, error, loading, retry } = useScanReport(scanId, onLoggedOut);
   const [noticePending, setNoticePending] = useState(false);
+  const [openId, setOpenId] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -75,25 +97,42 @@ export function ReportScreen({
     };
   }, []);
 
+  // The panel belongs to this scan. When the scan changes it closes, rather
+  // than showing a finding from a different report.
+  useEffect(() => {
+    setOpenId(null);
+  }, [scanId]);
+
   if (loading) return <LoadingBlock label="Loading the report…" />;
   if (error) {
-    return <ErrorBlock title="The report could not be loaded" detail={error} onRetry={retry} />;
+    return (
+      <ErrorBlock title="The report could not be loaded" detail={error} onRetry={retry} />
+    );
   }
   if (!report) {
     return (
       <EmptyBlock
         title="No report"
         detail="This scan has no report to show."
-        action={<Button onClick={onNewScan}>New scan</Button>}
+        action={<Button onClick={onNewScan}>Go to Home</Button>}
       />
     );
   }
 
+  const openFinding = report.findings.find((item) => item.id === openId) ?? null;
+  const planted = report.source.startsWith("demo:");
+  const { first, rest } = splitFixFirst(report.findings);
+
   return (
     <div className="flex flex-col gap-6">
-      <VerdictPanel report={report} onRescan={onRescan} />
+      <VerdictCard
+        report={report}
+        onRescan={onRescan}
+        onCompare={onCompare}
+        onOpenHistory={onOpenHistory}
+      />
 
-      <CountsPanel report={report} />
+      <SummaryRow report={report} onRescan={onRescan} />
 
       {report.findings.length === 0 ? (
         <EmptyBlock
@@ -101,51 +140,62 @@ export function ReportScreen({
           detail="None of the four scanners reported anything for this code."
         />
       ) : (
-        <PrioritisedFindings
-          findings={report.findings}
-          onOpenFinding={onOpenFinding}
-          planted={isPlantedDemo(report.source)}
-          noticePending={noticePending}
-          onLoggedOut={onLoggedOut}
-        />
+        <>
+          <FixFirst
+            findings={first}
+            planted={planted}
+            noticePending={noticePending}
+            onInspect={setOpenId}
+            onOpenFinding={onOpenFinding}
+            onLoggedOut={onLoggedOut}
+          />
+          {rest.length > 0 && (
+            <AllFindings
+              findings={rest}
+              total={report.findings.length}
+              planted={planted}
+              noticePending={noticePending}
+              onInspect={setOpenId}
+              onOpenFinding={onOpenFinding}
+              onLoggedOut={onLoggedOut}
+            />
+          )}
+        </>
       )}
 
       <NotesPanel report={report} />
 
-      <ActionsPanel
-        report={report}
-        onRescan={onRescan}
-        onCompare={onCompare}
-        onNewScan={onNewScan}
-        onOpenHistory={onOpenHistory}
-      />
+      {openFinding && (
+        <FindingDrawer
+          finding={openFinding}
+          noticePending={noticePending}
+          onClose={() => setOpenId(null)}
+          onOpenFull={() => onOpenFinding(openFinding.id)}
+          onLoggedOut={onLoggedOut}
+        />
+      )}
     </div>
   );
 }
 
-/**
- * Rescan and Compare, next to the existing actions.
- *
- * An uploaded ZIP cannot be rescanned: there is nothing to fetch again, so the
- * screen says so instead of offering a button that would fail.
- */
-function ActionsPanel({
+/* --------------------------------------------------------------- verdict */
+
+function VerdictCard({
   report,
   onRescan,
   onCompare,
-  onNewScan,
   onOpenHistory,
 }: {
   report: ScanReport;
   onRescan: (scanId: string) => void;
   onCompare: (scanId: string, oldId: string) => void;
-  onNewScan: () => void;
   onOpenHistory: () => void;
 }) {
+  const planted = report.source.startsWith("demo:");
+  const isGithub = report.source.startsWith("github:");
+  const incomplete = report.incomplete ?? false;
   const [others, setOthers] = useState<HistoryEntry[] | null>(null);
   const [pickError, setPickError] = useState<string | null>(null);
-  const isGithub = report.source.startsWith("github:");
-  const planted = isPlantedDemo(report.source);
 
   async function openPicker() {
     setPickError(null);
@@ -158,53 +208,82 @@ function ActionsPanel({
   }
 
   return (
-    <Panel className="flex flex-col gap-4">
-      <Heading level={2}>Scan again</Heading>
-      <div className="flex flex-wrap gap-3">
+    <Panel glow className="flex flex-col gap-5">
+      <div className="ss-row" style={{ justifyContent: "space-between" }}>
+        <Heading level={1}>Verdict</Heading>
+        <span className="ss-help">{formatWhen(report.created_at)}</span>
+      </div>
+
+      <TrafficLight verdict={report.verdict} />
+
+      {planted && (
+        <p role="note" className="ss-alert ss-alert-amber">
+          Planted flaws: every finding below is a flaw ShipSafe put into its own
+          demo app on purpose. None of them is a problem in your code.
+        </p>
+      )}
+
+      {incomplete && (
+        <div className="ss-row">
+          <IncompleteBadge />
+          <span className="ss-body-2">
+            A scanner did not finish, so this report does not cover everything.
+          </span>
+        </div>
+      )}
+
+      <p className="ss-body-2">{VERDICT_HELP[report.verdict] ?? ""}</p>
+
+      <p className="ss-mono ss-muted break-all">{sourceLabel(report.source)}</p>
+      <p className="ss-help">
+        Scanned{" "}
+        {planted
+          ? "ShipSafe's own demo app, generated for this run and kept in memory only"
+          : report.source === "zip"
+            ? "an uploaded ZIP"
+            : report.source}
+        .
+      </p>
+
+      {report.skipped_files > 0 && (
+        <p style={{ color: "var(--ss-amber)" }}>
+          {report.skipped_files} file{report.skipped_files === 1 ? " was" : "s were"}{" "}
+          skipped, so they were not checked.
+        </p>
+      )}
+
+      <div className="ss-row">
         {isGithub ? (
-          <Button onClick={() => onRescan(report.id)}>Rescan</Button>
-        ) : planted ? (
-          <p className="text-[#9FB0CC]">
-            A demo scan cannot be rescanned. Press “Try a vulnerable app”
-            on Home to generate a fresh one.
-          </p>
+          <Button onClick={() => onRescan(report.id)} icon="search">
+            Rescan
+          </Button>
         ) : (
-          <p className="text-[#9FB0CC]">
-            An uploaded ZIP cannot be fetched again, so upload it again to compare.
-          </p>
+          <span className="ss-help">
+            {planted
+              ? "A demo scan cannot be repeated. Press “Try a vulnerable app” on Home to generate a fresh one."
+              : "An uploaded ZIP cannot be fetched again, so upload it again to compare."}
+          </span>
         )}
         <Button variant="quiet" onClick={() => void openPicker()}>
           Compare with an earlier scan
         </Button>
-        <Button onClick={onNewScan}>New scan</Button>
-        <Button variant="quiet" onClick={onOpenHistory}>
+        <Button variant="quiet" onClick={onOpenHistory} icon="clock">
           Past scans
         </Button>
       </div>
 
-      {pickError && (
-        <p role="alert" className="text-[#F0616D]">
-          {pickError}
-        </p>
-      )}
+      {pickError && <Alert tone="red">{pickError}</Alert>}
 
       {others !== null && others.length === 0 && (
-        <p className="text-[#9FB0CC]">There is no other scan to compare with yet.</p>
+        <p className="ss-body-2">There is no other scan to compare with yet.</p>
       )}
 
       {others !== null && others.length > 0 && (
-        <ul aria-label="Earlier scans" className="flex flex-col gap-2">
+        <ul aria-label="Earlier scans" className="ss-list">
           {others.map((entry) => (
             <li key={entry.id}>
-              <Button variant="quiet" onClick={() => onCompare(report.id, entry.id)}>
-                Compare with{" "}
-                {isPlantedDemo(entry.source)
-                  ? "an earlier demo app"
-                  : entry.source === "zip"
-                    ? "an uploaded ZIP"
-                    : entry.source}{" "}
-                ·{" "}
-                {entry.finding_count} findings
+              <Button variant="quiet" size="sm" onClick={() => onCompare(report.id, entry.id)}>
+                Compare with {sourceLabel(entry.source)} · {entry.finding_count} findings
               </Button>
             </li>
           ))}
@@ -214,390 +293,613 @@ function ActionsPanel({
   );
 }
 
-/** True when this scan's source can be fetched again, so a retry can work.
- *
- * An uploaded ZIP and the demo app have nothing to fetch: the answer is to
- * upload or generate again, not to offer a button that would fail.
- */
-function canRetry(report: ScanReport): boolean {
-  return report.source.startsWith("github:");
+function sourceLabel(source: string): string {
+  if (source.startsWith("demo:")) return "ShipSafe's own demo app";
+  if (source === "zip") return "Uploaded ZIP";
+  return source;
 }
 
-function VerdictPanel({
+function formatWhen(value: string): string {
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return value;
+  return parsed.toLocaleString(undefined, {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+/* --------------------------------------------------------------- summary */
+
+function SummaryRow({
   report,
   onRescan,
 }: {
   report: ScanReport;
   onRescan: (scanId: string) => void;
 }) {
-  const scanners = report.scanner_states;
-  const failures = report.scanner_failures ?? {};
-  const skipped = report.skipped_files;
-  const planted = isPlantedDemo(report.source);
-  const incomplete = report.incomplete ?? false;
-  const retryable = canRetry(report);
-  return (
-    <Panel className="flex flex-col gap-4">
-      <Heading level={1}>Verdict</Heading>
-      {planted && (
-        <p
-          role="note"
-          className="rounded-lg border border-[#F2B84B] px-3 py-2 font-semibold text-[#F2B84B]"
-        >
-          Planted flaws: every finding below is a flaw ShipSafe put into its own
-          demo app on purpose. None of them is a problem in your code.
-        </p>
-      )}
-      <TrafficLight verdict={report.verdict} />
-      {incomplete && (
-        <p className="flex flex-wrap items-center gap-2">
-          <IncompleteBadge />
-          <span className="text-sm text-[#9FB0CC]">
-            A scanner did not finish, so this report does not cover everything.
-          </span>
-        </p>
-      )}
-      <p className="text-[#9FB0CC]">{VERDICT_HELP[report.verdict] ?? ""}</p>
-
-      <ul aria-label="Scanner results" className="flex flex-col">
-        {SCANNER_ORDER.map((scanner) => (
-          <ScannerStateRow
-            key={scanner}
-            scanner={scanner}
-            state={scanners[scanner] ?? "not_run"}
-            reason={failures[scanner]}
-            action={
-              failures[scanner] && retryable ? (
-                <Button variant="quiet" onClick={() => onRescan(report.id)}>
-                  Retry
-                </Button>
-              ) : undefined
-            }
-          />
-        ))}
-      </ul>
-
-      {!retryable &&
-        SCANNER_ORDER.some((scanner) => failures[scanner]) && (
-          <p className="text-sm text-[#9FB0CC]">
-            {planted
-              ? "This scan cannot be repeated. Press “Try a vulnerable app” on Home to generate a fresh one."
-              : "An uploaded ZIP cannot be fetched again, so upload it again to retry."}
-          </p>
-        )}
-
-      {skipped > 0 && (
-        <p className="text-[#F2B84B]">
-          {skipped} file{skipped === 1 ? " was" : "s were"} skipped, so they were not
-          checked.
-        </p>
-      )}
-      <p className="text-sm text-[#9FB0CC]">
-        Scanned{" "}
-        {planted
-          ? "ShipSafe's own demo app, generated for this run and kept in memory only"
-          : report.source === "zip"
-            ? "an uploaded ZIP"
-            : report.source}
-        .
-      </p>
-    </Panel>
-  );
-}
-
-function CountsPanel({ report }: { report: ScanReport }) {
   const total = report.findings.length;
+  const failures = report.scanner_failures ?? {};
+  const isGithub = report.source.startsWith("github:");
+  const planted = report.source.startsWith("demo:");
+
   return (
-    <Panel className="flex flex-col gap-4">
-      <Heading level={2}>Counts</Heading>
-      <dl className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-        <div className="rounded-lg border border-[#22304D] p-3">
-          <dt className="text-sm text-[#9FB0CC]">Findings</dt>
-          <dd className="text-3xl font-bold">{total}</dd>
-        </div>
-        {SEVERITY_ORDER.map((severity) => (
-          <div key={severity} className="rounded-lg border border-[#22304D] p-3">
-            <dt className="text-sm text-[#9FB0CC]">{SEVERITY_LABEL[severity]}</dt>
-            <dd className="text-3xl font-bold">{report.counts[severity]}</dd>
-          </div>
-        ))}
-      </dl>
-    </Panel>
+    <div className="ss-grid-summary">
+      <Panel className="flex flex-col items-center gap-3">
+        <Heading level={2}>Findings by severity</Heading>
+        <SeverityDonut counts={report.counts} total={total} />
+      </Panel>
+
+      <div className="flex flex-col gap-4">
+        <Panel className="flex flex-col gap-4">
+          <Heading level={2}>Counts</Heading>
+          <dl className="ss-grid-counts">
+            <div className="ss-panel-2 flex flex-col gap-1">
+              <dt className="ss-body-2">Findings</dt>
+              <dd className="ss-stat">{total}</dd>
+            </div>
+            {SEVERITY_ORDER.map((severity) => (
+              <div key={severity} className="ss-panel-2 flex flex-col gap-1">
+                <dt className="ss-body-2 ss-row gap-2">
+                  <span
+                    aria-hidden="true"
+                    className="ss-legend-dot"
+                    style={{ backgroundColor: SEVERITY_COLOUR[severity] }}
+                  />
+                  {SEVERITY_LABEL[severity]}
+                </dt>
+                <dd className="ss-stat">{report.counts[severity]}</dd>
+              </div>
+            ))}
+          </dl>
+        </Panel>
+
+        <Panel className="flex flex-col gap-4">
+          <Heading level={2}>Scanners</Heading>
+          <ul aria-label="Scanner results" className="ss-grid-scanners ss-list">
+            {SCANNER_ORDER.map((scanner) => {
+              const reason = failures[scanner];
+              return (
+                <ScannerCard
+                  key={scanner}
+                  scanner={scanner}
+                  state={report.scanner_states[scanner] ?? "not_run"}
+                  reason={reason}
+                  action={
+                    reason ? (
+                      isGithub ? (
+                        <button
+                          type="button"
+                          className="ss-btn ss-btn-quiet ss-btn-sm"
+                          onClick={() => onRescan(report.id)}
+                        >
+                          Retry
+                        </button>
+                      ) : (
+                        <span className="ss-help">
+                          {planted
+                            ? "This scan cannot be repeated. Press “Try a vulnerable app” on Home to generate a fresh one."
+                            : "An uploaded ZIP cannot be fetched again, so upload it again to retry."}
+                        </span>
+                      )
+                    ) : undefined
+                  }
+                />
+              );
+            })}
+          </ul>
+        </Panel>
+      </div>
+    </div>
   );
 }
+
+/* ---------------------------------------------------------- finding card */
+
+type CardProps = {
+  finding: Finding;
+  planted: boolean;
+  noticePending: boolean;
+  onInspect: (findingId: string) => void;
+  onOpenFinding: (findingId: string) => void;
+  onLoggedOut: () => void;
+};
 
 /**
- * "Fix these first" (at most three findings) and everything else below it.
+ * One finding.
  *
- * The short list is chosen by severity, with leaked secrets and missing
- * packages first inside one severity. The rest keeps the order the API
- * returned, worst severity first.
+ * The whole card opens the full finding screen, where the prompt, the story
+ * and the fix tools have the whole page. “Preview” beside it opens the side
+ * panel instead, so a reader scanning a long list can look at a finding
+ * without losing their place.
  */
-function PrioritisedFindings({
-  findings,
-  onOpenFinding,
-  planted,
-  noticePending,
-  onLoggedOut,
-}: {
-  findings: Finding[];
-  onOpenFinding: (findingId: string) => void;
-  planted: boolean;
-  noticePending: boolean;
-  onLoggedOut: () => void;
-}) {
-  const { first, rest } = splitFixFirst(findings);
-  const label = planted ? "Planted flaws, worst first" : "Fix these first";
-  return (
-    <>
-      <FindingsList
-        title={planted ? "Planted flaws to look at first" : "Fix these first"}
-        description={
-          planted
-            ? "These are the planted flaws ShipSafe wrote into its own demo app, " +
-              "worst severity first. They are examples, not problems in your code."
-            : "The findings most worth acting on: worst severity first, and inside " +
-              "one severity a leaked secret or a package missing from the public " +
-              "registry comes before anything else."
-        }
-        listLabel={label}
-        findings={first}
-        onOpenFinding={onOpenFinding}
-        planted={planted}
-        noticePending={noticePending}
-        onLoggedOut={onLoggedOut}
-      />
-      {rest.length > 0 && (
-        <FindingsList
-          title={planted ? "All other planted flaws" : "All other findings"}
-          description={
-            planted
-              ? "Every remaining planted flaw, worst severity first."
-              : "Every remaining finding, worst severity first."
-          }
-          listLabel={planted ? "All other planted flaws" : "All other findings"}
-          findings={rest}
-          onOpenFinding={onOpenFinding}
-          planted={planted}
-          noticePending={noticePending}
-          onLoggedOut={onLoggedOut}
-          grouped
-        />
-      )}
-    </>
-  );
-}
-
-function FindingsList({
-  title,
-  description,
-  listLabel,
-  findings,
-  onOpenFinding,
-  planted = false,
-  noticePending = false,
-  onLoggedOut,
-  grouped = false,
-}: {
-  title: string;
-  description: string;
-  listLabel: string;
-  findings: Finding[];
-  onOpenFinding: (findingId: string) => void;
-  planted?: boolean;
-  noticePending?: boolean;
-  onLoggedOut: () => void;
-  grouped?: boolean;
-}) {
-  const groups = grouped ? groupRepeatedFindings(findings) : null;
-  const testOrExample = grouped ? countInTestOrExample(findings) : 0;
-  return (
-    <Panel className="flex flex-col gap-5">
-      <Heading level={2}>{title}</Heading>
-      <p className="text-[#9FB0CC]">{description}</p>
-      {groups && (
-        <p className="text-sm text-[#9FB0CC]">
-          {findings.length} finding{findings.length === 1 ? "" : "s"} in{" "}
-          {groups.length} group{groups.length === 1 ? "" : "s"}. A group is the
-          same rule in the same file; every finding is still listed below.
-          {testOrExample > 0 &&
-            ` ${testOrExample} of them sit in a file that looks like test or ` +
-              "example data, and are labelled so."}
-        </p>
-      )}
-      {/*
-        The short "fix first" list stays flat, so a lower severity finding can
-        never sit above a higher one. The long list is grouped by rule and file
-        for readability, with every finding still shown inside its group.
-      */}
-      {groups ? (
-        <ul aria-label={listLabel} className="flex flex-col gap-3">
-          {groups.map((group) => (
-            <li key={group.key}>
-              <FindingGroupCard
-                group={group}
-                onOpenFinding={onOpenFinding}
-                planted={planted}
-                noticePending={noticePending}
-                onLoggedOut={onLoggedOut}
-              />
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <ul aria-label={listLabel} className="flex flex-col gap-3">
-          {findings.map((finding) => (
-            <li key={finding.id}>
-              <FindingCard
-                finding={finding}
-                onOpenFinding={onOpenFinding}
-                planted={planted}
-                noticePending={noticePending}
-                onLoggedOut={onLoggedOut}
-              />
-            </li>
-          ))}
-        </ul>
-      )}
-    </Panel>
-  );
-}
-
 function FindingCard({
   finding,
-  onOpenFinding,
   planted,
   noticePending,
+  onInspect,
+  onOpenFinding,
   onLoggedOut,
-}: {
-  finding: Finding;
-  onOpenFinding: (findingId: string) => void;
-  planted: boolean;
-  noticePending: boolean;
-  onLoggedOut: () => void;
-}) {
+}: CardProps) {
   return (
-    <div className="flex flex-col gap-3 rounded-lg border border-[#22304D] p-4">
+    <div className="ss-panel-2 flex flex-col gap-3">
       <button
         type="button"
+        className="ss-finding-row"
         onClick={() => onOpenFinding(finding.id)}
-        className="flex w-full flex-col gap-2 text-left"
       >
-        <span className="flex flex-wrap items-center gap-2">
+        <span className="ss-row">
           <SeverityBadge severity={finding.severity} />
           <ScannerBadge scanner={finding.scanner} />
           <FileKindBadge kind={finding.file_kind} />
-          <span className="break-all font-mono text-sm text-[#9FB0CC]">
+          <span className="ss-mono ss-muted break-all">
             {finding.file} · line {finding.line}
           </span>
         </span>
-        <span className="font-semibold">{finding.rule}</span>
-        {planted && (
-          <span className="text-sm font-semibold text-[#F2B84B]">
-            Planted flaw
-          </span>
-        )}
-        <CodeText>{finding.masked_snippet}</CodeText>
-        <span className="text-sm text-[#4F9CF9]">Open finding →</span>
+        <span style={{ fontWeight: 600 }}>{finding.rule}</span>
+        {planted && <PlantedTag />}
+        <CodeText>{snippetCode(finding.masked_snippet)}</CodeText>
+        <span
+          className="ss-row"
+          style={{ color: "var(--ss-accent)", fontSize: "var(--ss-text-sm)" }}
+        >
+          Open finding →
+        </span>
       </button>
-      {/*
-        One agent per finding. It works on ShipSafe's copy only, and a
-        failure offers the copy-prompt route instead of leaving the
-        reader with nothing.
-      */}
-      <FixAgent
-        findingId={finding.id}
-        compact
-        disabled={noticePending}
-        disabledReason="Read and accept the Gemini free-tier notice on a finding before using Fix with AI."
-        onLoggedOut={onLoggedOut}
-        fallback={
-          <Button variant="quiet" onClick={() => onOpenFinding(finding.id)}>
-            Open the finding to copy the prompt instead
-          </Button>
-        }
-      />
+
+      <div className="ss-row">
+        <Button variant="ghost" size="sm" onClick={() => onInspect(finding.id)} icon="search">
+          Preview
+        </Button>
+        {/*
+          One agent per finding. It works on ShipSafe's copy only, and a
+          failure offers the copy-prompt route instead of leaving the reader
+          with nothing.
+        */}
+        <FixAgent
+          findingId={finding.id}
+          compact
+          disabled={noticePending}
+          disabledReason="Read and accept the Gemini free-tier notice on a finding before using Fix with AI."
+          onLoggedOut={onLoggedOut}
+          fallback={
+            <Button variant="quiet" size="sm" onClick={() => onOpenFinding(finding.id)}>
+              Open the finding to copy the prompt instead
+            </Button>
+          }
+        />
+      </div>
     </div>
   );
 }
 
-/** The same rule in the same file, shown once with every line listed. */
-function FindingGroupCard({
-  group,
-  onOpenFinding,
+function PlantedTag() {
+  return (
+    <span
+      style={{
+        color: "var(--ss-amber)",
+        fontSize: "var(--ss-text-sm)",
+        fontWeight: 600,
+      }}
+    >
+      Planted flaw
+    </span>
+  );
+}
+
+/* ------------------------------------------------------------- fix first */
+
+/**
+ * The three findings most worth acting on, as compact cards.
+ *
+ * The short list stays flat, so a lower severity finding can never sit above a
+ * higher one.
+ */
+function FixFirst({
+  findings,
   planted,
   noticePending,
+  onInspect,
+  onOpenFinding,
   onLoggedOut,
 }: {
-  group: FindingGroup;
-  onOpenFinding: (findingId: string) => void;
+  findings: Finding[];
   planted: boolean;
   noticePending: boolean;
+  onInspect: (findingId: string) => void;
+  onOpenFinding: (findingId: string) => void;
   onLoggedOut: () => void;
 }) {
-  const [open, setOpen] = useState(false);
-  const first = group.findings[0];
-  const lines = group.findings.map((item) => item.line);
+  if (findings.length === 0) return null;
   return (
-    <div className="flex flex-col gap-3 rounded-lg border border-[#22304D] p-4">
-      <div className="flex flex-wrap items-center gap-2">
-        <SeverityBadge severity={group.severity} />
-        <ScannerBadge scanner={group.scanner} />
-        <FileKindBadge kind={group.fileKind} />
-        <span className="rounded-md border border-[#22304D] px-2 py-0.5 text-sm font-semibold">
-          {group.findings.length} finding{group.findings.length === 1 ? "" : "s"}
-        </span>
+    <Panel className="flex flex-col gap-4">
+      <div className="flex flex-col gap-1">
+        <Heading level={2}>
+          {planted ? "Planted flaws to look at first" : "Fix these first"}
+        </Heading>
+        <p className="ss-body-2">
+          {planted
+            ? "The planted flaws ShipSafe wrote into its own demo app, worst severity first. They are examples, not problems in your code."
+            : "The findings most worth acting on: worst severity first, and inside one severity a leaked secret or a package missing from the public registry comes before anything else."}
+        </p>
       </div>
-      <p className="font-semibold">{group.rule}</p>
-      <p className="break-all font-mono text-sm text-[#9FB0CC]">{group.file}</p>
-      <p className="text-sm text-[#9FB0CC]">
-        Line{lines.length === 1 ? "" : "s"} {lines.join(", ")}
-      </p>
-      {planted && (
-        <p className="text-sm font-semibold text-[#F2B84B]">Planted flaw</p>
+      <ul
+        aria-label={planted ? "Planted flaws, worst first" : "Fix these first"}
+        className="ss-list"
+      >
+        {findings.map((finding) => (
+          <li key={finding.id}>
+            <FindingCard
+              finding={finding}
+              planted={planted}
+              noticePending={noticePending}
+              onInspect={onInspect}
+              onOpenFinding={onOpenFinding}
+              onLoggedOut={onLoggedOut}
+            />
+          </li>
+        ))}
+      </ul>
+    </Panel>
+  );
+}
+
+/* ---------------------------------------------------------- all findings */
+
+/**
+ * Every finding that is not in the short list above, searchable and
+ * filterable, grouped by the file it is in, and paged.
+ *
+ * A filter narrows this list only. The counts above always cover the whole
+ * scan, and no finding is hidden, moved or made less severe. A page holds
+ * findings, not files, so a group can continue on the next page.
+ */
+function AllFindings({
+  findings,
+  total,
+  planted,
+  noticePending,
+  onInspect,
+  onOpenFinding,
+  onLoggedOut,
+}: {
+  findings: Finding[];
+  /** The number of findings in the whole scan, for the filter summary. */
+  total: number;
+  planted: boolean;
+  noticePending: boolean;
+  onInspect: (findingId: string) => void;
+  onOpenFinding: (findingId: string) => void;
+  onLoggedOut: () => void;
+}) {
+  const [filters, setFilters] = useState<FindingFilters>(NO_FILTERS);
+  const [page, setPage] = useState(1);
+
+  // A new filter always starts at the first page, so the reader is never left
+  // on a page that no longer exists.
+  useEffect(() => {
+    setPage(1);
+  }, [filters, findings]);
+
+  const matching = filterFindings(findings, filters);
+  const windowed = paginate(matching, page, PAGE_SIZE);
+  const testOrExample = countInTestOrExample(matching);
+  const groups = groupByFile(windowed.items);
+  const label = planted ? "All other planted flaws" : "All other findings";
+
+  return (
+    <Panel className="flex flex-col gap-4">
+      <div className="flex flex-col gap-1">
+        <Heading level={2}>{label}</Heading>
+        <p className="ss-body-2">
+          Every other finding of this scan, grouped by the file it is in. A
+          filter narrows this list only: the counts above always cover the whole
+          scan of {total} finding{total === 1 ? "" : "s"}, and no finding is
+          hidden or made less severe.
+        </p>
+      </div>
+
+      <FilterBar
+        filters={filters}
+        onChange={setFilters}
+        matching={matching.length}
+        total={findings.length}
+      />
+
+      {testOrExample > 0 && (
+        <p className="ss-help">
+          {testOrExample} of the {matching.length} findings shown sit in a file
+          that looks like test or example data. They are labelled, not removed.
+        </p>
       )}
-      <div className="flex flex-wrap gap-2">
-        <Button variant="quiet" onClick={() => onOpenFinding(first.id)}>
-          Open the first finding →
-        </Button>
-        <Button variant="quiet" onClick={() => setOpen((value) => !value)}>
-          {open ? "Hide every finding" : "Show every finding"}
-        </Button>
-      </div>
-      {open && (
-        <ul aria-label={`${group.rule} in ${group.file}`} className="flex flex-col gap-3">
-          {group.findings.map((finding) => (
-            <li key={finding.id}>
-              <FindingCard
-                finding={finding}
-                onOpenFinding={onOpenFinding}
-                planted={planted}
-                noticePending={noticePending}
-                onLoggedOut={onLoggedOut}
-              />
-            </li>
+
+      {matching.length === 0 ? (
+        <p className="ss-body-2">
+          No finding matches these filters. This scan still reported {total}{" "}
+          finding{total === 1 ? "" : "s"}.
+        </p>
+      ) : (
+        <div role="list" aria-label={label} className="ss-list">
+          {groups.map((group) => (
+            <div key={group.file} role="group" aria-label={group.file}>
+              <FileGroupHeader group={group} />
+              <ul className="ss-list">
+                {group.findings.map((finding) => (
+                  <li key={finding.id}>
+                    <FindingCard
+                      finding={finding}
+                      planted={planted}
+                      noticePending={noticePending}
+                      onInspect={onInspect}
+                      onOpenFinding={onOpenFinding}
+                      onLoggedOut={onLoggedOut}
+                    />
+                  </li>
+                ))}
+              </ul>
+            </div>
           ))}
-        </ul>
+        </div>
       )}
+
+      {windowed.pages > 1 && (
+        <div className="ss-row" style={{ justifyContent: "space-between" }}>
+          <span className="ss-help">
+            Showing {windowed.from}–{windowed.to} of {windowed.total} findings
+          </span>
+          <div className="ss-row">
+            <Button
+              variant="quiet"
+              size="sm"
+              onClick={() => setPage((value) => Math.max(1, value - 1))}
+              disabled={windowed.page <= 1}
+              icon="arrow-left"
+            >
+              Previous
+            </Button>
+            <span className="ss-help">
+              Page {windowed.page} of {windowed.pages}
+            </span>
+            <Button
+              variant="quiet"
+              size="sm"
+              onClick={() => setPage((value) => Math.min(windowed.pages, value + 1))}
+              disabled={windowed.page >= windowed.pages}
+            >
+              Next
+            </Button>
+          </div>
+        </div>
+      )}
+    </Panel>
+  );
+}
+
+function FileGroupHeader({ group }: { group: FileGroup }) {
+  return (
+    <div className="ss-row mb-2">
+      <SeverityBadge severity={group.severity} />
+      <FileKindBadge kind={group.fileKind} />
+      <span className="ss-badge ss-badge-neutral">
+        {group.findings.length} finding{group.findings.length === 1 ? "" : "s"}
+      </span>
+      <span className="ss-mono break-all">{group.file}</span>
     </div>
   );
 }
+
+function FilterBar({
+  filters,
+  onChange,
+  matching,
+  total,
+}: {
+  filters: FindingFilters;
+  onChange: (next: FindingFilters) => void;
+  matching: number;
+  total: number;
+}) {
+  return (
+    <div className="ss-panel-2 flex flex-col gap-3">
+      <div className="ss-grid-2">
+        <div className="flex flex-col gap-2">
+          <label className="ss-label" htmlFor="finding-search">
+            Search
+          </label>
+          <input
+            id="finding-search"
+            type="search"
+            placeholder="Path, rule or masked line"
+            value={filters.query}
+            onChange={(event) => onChange({ ...filters, query: event.target.value })}
+            className="ss-input"
+          />
+        </div>
+        <div className="flex flex-col gap-2">
+          <label className="ss-label" htmlFor="finding-severity">
+            Severity
+          </label>
+          <select
+            id="finding-severity"
+            className="ss-select"
+            value={filters.severity}
+            onChange={(event) =>
+              onChange({
+                ...filters,
+                severity: event.target.value as FindingFilters["severity"],
+              })
+            }
+          >
+            <option value="all">All severities</option>
+            {SEVERITY_ORDER.map((severity) => (
+              <option key={severity} value={severity}>
+                {SEVERITY_LABEL[severity]}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="flex flex-col gap-2">
+          <label className="ss-label" htmlFor="finding-scanner">
+            Scanner
+          </label>
+          <select
+            id="finding-scanner"
+            className="ss-select"
+            value={filters.scanner}
+            onChange={(event) =>
+              onChange({
+                ...filters,
+                scanner: event.target.value as FindingFilters["scanner"],
+              })
+            }
+          >
+            <option value="all">All scanners</option>
+            {SCANNER_ORDER.map((scanner) => (
+              <option key={scanner} value={scanner}>
+                {SCANNER_LABEL[scanner]}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+      <div className="ss-row" style={{ justifyContent: "space-between" }}>
+        <span className="ss-help" aria-live="polite">
+          {isFiltered(filters)
+            ? `${matching} of ${total} findings match`
+            : `${total} finding${total === 1 ? "" : "s"}`}
+        </span>
+        {isFiltered(filters) && (
+          <Button variant="ghost" size="sm" onClick={() => onChange(NO_FILTERS)}>
+            Clear filters
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ----------------------------------------------------------------- notes */
 
 function NotesPanel({ report }: { report: ScanReport }) {
   if (report.notes.length === 0) return null;
   return (
     <Panel className="flex flex-col gap-3">
       <Heading level={2}>Notes</Heading>
-      <ul className="list-disc pl-5 text-[#9FB0CC]">
+      <ul className="ss-bullets">
         {report.notes.map((note) => (
           <li key={note}>{note}</li>
         ))}
       </ul>
-      <p className="text-sm text-[#9FB0CC]">
-        These notes explain what was not checked. {SCANNER_LABEL.secrets},{" "}
-        {SCANNER_LABEL.packages}, {SCANNER_LABEL.vulnerabilities} and{" "}
-        {SCANNER_LABEL.risky_code} only cover what each one looks at.
+      <p className="ss-help">
+        These notes explain what was not checked. The four scanners only cover
+        what each one looks at.
       </p>
     </Panel>
+  );
+}
+
+/* ---------------------------------------------------------------- drawer */
+
+/**
+ * The side panel for one finding.
+ *
+ * It is a real dialog: focus moves into it, Escape closes it, and the page
+ * behind it stays where it was.
+ */
+function FindingDrawer({
+  finding,
+  noticePending,
+  onClose,
+  onOpenFull,
+  onLoggedOut,
+}: {
+  finding: Finding;
+  noticePending: boolean;
+  onClose: () => void;
+  onOpenFull: () => void;
+  onLoggedOut: () => void;
+}) {
+  const close = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    close.current?.focus();
+  }, []);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const detail = snippetDetail(finding.masked_snippet);
+
+  return (
+    <>
+      <div className="ss-drawer-backdrop" onClick={onClose} aria-hidden="true" />
+      <div
+        className="ss-drawer ss-enter"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Finding in ${finding.file}`}
+      >
+        <div className="ss-row" style={{ justifyContent: "space-between" }}>
+          <span className="ss-eyebrow">Finding</span>
+          <button
+            ref={close}
+            type="button"
+            className="ss-btn ss-btn-ghost ss-btn-sm"
+            onClick={onClose}
+          >
+            <Icon name="cross" />
+            Close
+          </button>
+        </div>
+
+        <div className="flex flex-col gap-3">
+          <div className="ss-row">
+            <SeverityBadge severity={finding.severity} />
+            <ScannerBadge scanner={finding.scanner} />
+            <FileKindBadge kind={finding.file_kind} />
+          </div>
+          <Heading level={2}>{finding.rule}</Heading>
+          <p className="ss-mono ss-muted break-all">
+            {finding.file} · line {finding.line}
+          </p>
+        </div>
+
+        <div className="flex flex-col gap-2">
+          <Heading level={3}>The line</Heading>
+          <CodeText>{snippetCode(finding.masked_snippet)}</CodeText>
+          {detail && <p className="ss-body-2">{detail}</p>}
+          <p className="ss-help">
+            Any secret on this line is replaced with [REDACTED]. The text above
+            is shown as plain text and is never run.
+          </p>
+        </div>
+
+        <FindingDetail
+          findingId={finding.id}
+          finding={finding}
+          disabled={noticePending}
+          disabledReason="Read and accept the Gemini free-tier notice on a finding before using Fix with AI."
+          agentFallback={
+            <Button variant="quiet" size="sm" onClick={onOpenFull}>
+              Open the finding to copy the prompt instead
+            </Button>
+          }
+          onLoggedOut={onLoggedOut}
+        />
+
+        <div className="ss-row">
+          <Button variant="quiet" size="sm" onClick={onOpenFull}>
+            Open the full finding screen
+          </Button>
+        </div>
+      </div>
+    </>
   );
 }

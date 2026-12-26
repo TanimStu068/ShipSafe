@@ -68,6 +68,21 @@ Important interpretation rules:
 
 The interface includes Home, Progress, Report, Finding, Compare, and History screens. Every screen has loading, empty, and error states. The layout is exercised at 360 px and 1280 px.
 
+### Screenshots
+
+Captured from a real run of the app, driven through the UI by
+`frontend/demo-journey-capture.mjs`.
+
+| Step | Screen |
+|---|---|
+| 1 | ![The Home screen after logging in](docs/screenshots/01-home.png) |
+| 2 | ![The Progress screen while a scan runs](docs/screenshots/02-progress.png) |
+| 3 | ![A report with a red verdict](docs/screenshots/03-report-red.png) |
+| 4 | ![A finding with a model-written explanation](docs/screenshots/04-finding-detail.png) |
+| 5 | ![A verified diff from Fix with AI](docs/screenshots/05-ai-fix-diff.png) |
+| 6 | ![A comparison of a risky scan with a fixed one](docs/screenshots/06-rescan-comparison.png) |
+| 7 | ![The History screen](docs/screenshots/07-history.png) |
+
 ### The report's traffic light
 
 The Report screen opens with a traffic light whose lit lamp repeats the verdict as an icon and a word, so the result never depends on colour alone.
@@ -159,8 +174,6 @@ sequenceDiagram
 For the Progress screen, the same work runs in a worker thread. The job is created before anything is fetched, so the screen has something to follow from the first moment and never sits at a "starting" message. The job store retains stage states, scanner states and the final scan ID; it does not retain scanned source.
 
 ### The Progress screen
-
-![The Progress screen during a scan](docs/screenshots/02-progress.png)
 
 Each step is sent by the code doing the work, when it starts and when it ends. Nothing on this screen is timed, delayed or invented:
 

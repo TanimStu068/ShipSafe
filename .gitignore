@@ -20,6 +20,8 @@ build/
 
 # Local database
 *.db
+*.db-shm
+*.db-wal
 
 # Reports written by `shipsafe scan --output` and `--html`
 shipsafe-report.json
@@ -27,6 +29,9 @@ shipsafe-report.html
 
 # Generated demo app (fake secrets must never be committed)
 demo-app/
+
+# Scratch output from local verification runs
+.verify-tmp/
 
 # Browser test output
 frontend/test-results/

@@ -7,7 +7,7 @@ import {
   type AgentStep,
   type FixResult,
 } from "../api";
-import { Button, CodeText } from "./ui";
+import { Button, CodeText, Icon } from "./ui";
 
 /**
  * ``Fix with AI``: one button, the agent's steps shown as they happen, and the
@@ -109,60 +109,60 @@ export function FixAgent({
     }
   }, [apply, disabled, findingId, onLoggedOut]);
 
-  const text = compact ? "text-sm" : "";
-
   return (
-    <div className={`flex flex-col items-start gap-3 ${text}`}>
-      <Button onClick={() => void start()} disabled={disabled || running}>
+    <div className={`flex flex-col items-start gap-3 ${compact ? "text-sm" : ""}`}>
+      <Button
+        size={compact ? "sm" : "md"}
+        onClick={() => void start()}
+        disabled={disabled || running}
+      >
         {running ? "Fixing with AI…" : "Fix with AI"}
       </Button>
       {disabled && disabledReason && (
-        <p className="text-[#F2B84B]">{disabledReason}</p>
+        <p style={{ color: "var(--ss-amber)" }} className="text-sm">
+          {disabledReason}
+        </p>
       )}
 
       {steps.length > 0 && (
-        <ol
-          aria-label="Fix agent steps"
-          aria-live="polite"
-          className="flex w-full flex-col gap-2"
-        >
+        <ol aria-label="Fix agent steps" aria-live="polite" className="ss-list w-full">
           {steps.map((step, index) => (
             <li key={`${index}-${step.tool}-${step.detail}`} className="flex flex-col">
               <span
-                className={
-                  step.status === "rejected"
-                    ? "font-semibold text-[#F2B84B]"
-                    : "font-semibold text-[#9FB0CC]"
-                }
+                className="font-semibold"
+                style={{
+                  color:
+                    step.status === "rejected" ? "var(--ss-amber)" : "var(--ss-muted)",
+                }}
               >
                 {stepLabel(step)}
               </span>
-              <span>{step.detail}</span>
+              <span className="ss-body-2">{step.detail}</span>
             </li>
           ))}
         </ol>
       )}
 
       {running && (
-        <p role="status" aria-live="polite" className="text-[#9FB0CC]">
+        <p role="status" aria-live="polite" className="ss-body-2">
           Working on ShipSafe's copy. Nothing in your project is changed or run.
         </p>
       )}
 
       {failed && (
-        <div role="alert" className="flex flex-col items-start gap-2">
-          <p className="text-[#F0616D]">The agent did not fix this finding.</p>
-          <p className="text-[#9FB0CC]">{failed}</p>
+        <div role="alert" className="ss-state">
+          <p style={{ color: "var(--ss-red)" }}>The agent did not fix this finding.</p>
+          <p className="ss-body-2">{failed}</p>
           {fallback}
         </div>
       )}
 
       {result && !result.diff && (
-        <div role="alert" className="flex flex-col items-start gap-2">
-          <p className="text-[#F2B84B]">No patch was offered.</p>
-          <p className="text-[#9FB0CC]">{result.reason}</p>
+        <div role="alert" className="ss-state">
+          <p style={{ color: "var(--ss-amber)" }}>No patch was offered.</p>
+          <p className="ss-body-2">{result.reason}</p>
           {result.notes.map((note) => (
-            <p key={note} className="text-[#9FB0CC]">
+            <p key={note} className="ss-body-2">
               {note}
             </p>
           ))}
@@ -171,35 +171,31 @@ export function FixAgent({
       )}
 
       {result?.diff && (
-        <div className="flex w-full flex-col items-start gap-3">
-          <p className="font-semibold text-[#46C08A]">{result.label}</p>
-          <p className="text-[#9FB0CC]">
+        <div className="ss-state w-full">
+          <p className="font-semibold" style={{ color: "var(--ss-green)" }}>
+            {result.label}
+          </p>
+          <p className="ss-body-2">
             {reused
               ? "Reused the verified fix ShipSafe already proved for this finding. No model call was made."
               : "Written by the model you configured on a copy, then checked by ShipSafe's scanners."}
           </p>
           <CodeText>{result.diff}</CodeText>
-          <p className="text-[#9FB0CC]">
+          <p className="ss-body-2">
             The counts at the top of the report do not change yet. ShipSafe
             never edits your project, so this finding is still in your code
             until you apply the patch below and scan again.
           </p>
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="ss-row">
             {result.patch_url && (
-              <a
-                className="rounded-lg border border-[#22304D] px-5 py-3 font-semibold hover:border-[#4F9CF9]"
-                href={result.patch_url}
-                download
-              >
+              <a className="ss-btn ss-btn-quiet" href={result.patch_url} download>
+                <Icon name="download" />
                 Download patch
               </a>
             )}
             {result.zip_url && (
-              <a
-                className="rounded-lg border border-[#22304D] px-5 py-3 font-semibold hover:border-[#4F9CF9]"
-                href={result.zip_url}
-                download
-              >
+              <a className="ss-btn ss-btn-quiet" href={result.zip_url} download>
+                <Icon name="download" />
                 Download fixed ZIP
               </a>
             )}
@@ -223,15 +219,15 @@ export function FixAgent({
 function ApplyFix({ file }: { file: string }) {
   const command = `shipsafe fix shipsafe-${file.split("/").pop() ?? "file"}.patch`;
   return (
-    <div className="flex flex-col items-start gap-2">
+    <div className="ss-state">
       <p className="font-semibold">Apply fix</p>
-      <p className="text-[#9FB0CC]">
+      <p className="ss-body-2">
         ShipSafe never changes your project or pushes to your repository. Download
         the patch, then run this in your project folder. The file is backed up
-        first, and <code>shipsafe undo</code> puts it back.
+        first, and <code className="ss-mono">shipsafe undo</code> puts it back.
       </p>
       <CodeText>{command}</CodeText>
-      <p className="text-[#9FB0CC]">
+      <p className="ss-body-2">
         The command refuses to apply the patch if the file has changed since the
         scan, and it scans the folder again afterwards.
       </p>

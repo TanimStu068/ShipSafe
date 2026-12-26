@@ -6,7 +6,7 @@
  * own, without a backend.
  */
 
-import type { Finding, Severity } from "./api";
+import type { Finding, ScannerName, Severity } from "./api";
 
 export type Light = "red" | "amber" | "green" | "grey";
 
@@ -184,4 +184,137 @@ export function countInTestOrExample(findings: Finding[]): number {
     (finding) =>
       finding.file_kind === "test" || finding.file_kind === "example",
   ).length;
+}
+
+// --- The "All findings" list: search, filters, grouping by file, pages ------
+
+export type SeverityFilter = Severity | "all";
+export type ScannerFilter = ScannerName | "all";
+
+export type FindingFilters = {
+  /** Free text, matched against the file, the rule and the masked line. */
+  query: string;
+  severity: SeverityFilter;
+  scanner: ScannerFilter;
+};
+
+export const NO_FILTERS: FindingFilters = { query: "", severity: "all", scanner: "all" };
+
+export function isFiltered(filters: FindingFilters): boolean {
+  return (
+    filters.query.trim() !== "" ||
+    filters.severity !== "all" ||
+    filters.scanner !== "all"
+  );
+}
+
+/**
+ * Keep only the findings the reader asked to see.
+ *
+ * Filtering only narrows what is on screen. It never changes a severity, a
+ * verdict or a count: the summary above the list always counts the whole scan.
+ */
+export function filterFindings(
+  findings: Finding[],
+  filters: FindingFilters,
+): Finding[] {
+  const query = filters.query.trim().toLowerCase();
+  return findings.filter((finding) => {
+    if (filters.severity !== "all" && finding.severity !== filters.severity) {
+      return false;
+    }
+    if (filters.scanner !== "all" && finding.scanner !== filters.scanner) {
+      return false;
+    }
+    if (query === "") return true;
+    return (
+      finding.file.toLowerCase().includes(query) ||
+      finding.rule.toLowerCase().includes(query) ||
+      finding.masked_snippet.toLowerCase().includes(query)
+    );
+  });
+}
+
+export type FileGroup = {
+  /** The path, which is the key. */
+  file: string;
+  /** The worst severity in the file, so the list still reads worst first. */
+  severity: Severity;
+  fileKind: Finding["file_kind"];
+  /** Every finding in the file, worst severity first, then by line. */
+  findings: Finding[];
+};
+
+/**
+ * Group findings by the file they are in.
+ *
+ * A file with thirty findings is one place to look, not thirty separate
+ * places. Nothing is dropped: every finding stays in its group, at its own
+ * severity, and the group is ordered by its worst severity.
+ */
+export function groupByFile(findings: Finding[]): FileGroup[] {
+  const groups = new Map<string, FileGroup>();
+  for (const finding of findings) {
+    const existing = groups.get(finding.file);
+    if (existing) {
+      existing.findings.push(finding);
+      if (SEVERITY_RANK[finding.severity] < SEVERITY_RANK[existing.severity]) {
+        existing.severity = finding.severity;
+      }
+      continue;
+    }
+    groups.set(finding.file, {
+      file: finding.file,
+      severity: finding.severity,
+      fileKind: finding.file_kind,
+      findings: [finding],
+    });
+  }
+  for (const group of groups.values()) {
+    group.findings.sort((left, right) => {
+      const bySeverity = SEVERITY_RANK[left.severity] - SEVERITY_RANK[right.severity];
+      if (bySeverity !== 0) return bySeverity;
+      return left.line - right.line;
+    });
+  }
+  return [...groups.values()].sort((left, right) => {
+    const bySeverity = SEVERITY_RANK[left.severity] - SEVERITY_RANK[right.severity];
+    if (bySeverity !== 0) return bySeverity;
+    const byCount = right.findings.length - left.findings.length;
+    if (byCount !== 0) return byCount;
+    return left.file.localeCompare(right.file);
+  });
+}
+
+export const PAGE_SIZE = 10;
+
+export type Page<T> = {
+  items: T[];
+  /** 1-based page number, clamped so an empty or short list still has one. */
+  page: number;
+  pages: number;
+  from: number;
+  to: number;
+  total: number;
+};
+
+/**
+ * One page of a list. A page number outside the range is clamped rather than
+ * refused, so a filter that shrinks the list can never leave the reader on a
+ * page that no longer exists.
+ */
+export function paginate<T>(items: T[], page: number, size: number = PAGE_SIZE): Page<T> {
+  const total = items.length;
+  const pages = Math.max(1, Math.ceil(total / size));
+  const current = Math.min(Math.max(1, Math.trunc(page) || 1), pages);
+  const start = (current - 1) * size;
+  const slice = items.slice(start, start + size);
+  return {
+    items: slice,
+    page: current,
+    pages,
+    from: total === 0 ? 0 : start + 1,
+    to: start + slice.length,
+    total,
+  };
 }

@@ -5,6 +5,7 @@ import {
   EmptyBlock,
   ErrorBlock,
   Heading,
+  Icon,
   LoadingBlock,
   Panel,
   SCANNER_LABEL,
@@ -87,8 +88,8 @@ export function HistoryScreen({
   return (
     <div className="flex flex-col gap-6">
       <header className="flex flex-col gap-2">
-        <Heading level={1}>History</Heading>
-        <p className="text-[#9FB0CC]">
+        <h1 className="ss-h1">History</h1>
+        <p className="ss-body-2">
           {history.scans.length} scan{history.scans.length === 1 ? "" : "s"}, newest first.
         </p>
       </header>
@@ -96,24 +97,22 @@ export function HistoryScreen({
       <Panel className="flex flex-col gap-4">
         <Heading level={2}>Most common problems</Heading>
         {history.most_common_problems.length === 0 ? (
-          <p className="text-[#9FB0CC]">No findings have been recorded yet.</p>
+          <p className="ss-body-2">No findings have been recorded yet.</p>
         ) : (
-          <ul className="flex flex-col gap-3">
+          <ul className="ss-list">
             {history.most_common_problems.map((problem) => (
               <li
                 key={`${problem.rule}-${problem.severity}`}
-                className="flex flex-col gap-1 border-b border-[#22304D] pb-3 last:border-b-0 last:pb-0"
+                className="ss-panel-2 flex flex-col gap-1"
               >
-                <span className="flex flex-wrap items-center gap-2">
+                <span className="ss-row">
                   <SeverityBadge severity={problem.severity} />
-                  <span className="text-sm text-[#9FB0CC]">
-                    {SCANNER_LABEL[problem.scanner]}
-                  </span>
+                  <span className="ss-help">{SCANNER_LABEL[problem.scanner]}</span>
                 </span>
                 {/* The title comes from the server, which holds ShipSafe's own
                     wording for every rule in one place. */}
-                <span className="font-semibold">{problem.title}</span>
-                <span className="text-sm text-[#9FB0CC]">
+                <span style={{ fontWeight: 600 }}>{problem.title}</span>
+                <span className="ss-help">
                   {problem.total} finding{problem.total === 1 ? "" : "s"} in {problem.scans}{" "}
                   scan{problem.scans === 1 ? "" : "s"}
                 </span>
@@ -125,7 +124,7 @@ export function HistoryScreen({
 
       <Panel className="flex flex-col gap-4">
         <Heading level={2}>Past scans</Heading>
-        <ul className="flex flex-col gap-3">
+        <ul className="ss-list">
           {history.scans.map((entry, index) => {
             // The list is newest first, so the scan before this one is next.
             const older = history.scans[index + 1];
@@ -135,43 +134,46 @@ export function HistoryScreen({
                 <button
                   type="button"
                   onClick={() => onOpenScan(entry.id)}
-                  className="flex w-full flex-col gap-2 rounded-lg border border-[#22304D] p-4 text-left hover:border-[#4F9CF9]"
+                  className="ss-finding-row"
                 >
-                  <span className="flex flex-wrap items-center gap-2">
+                  <span className="ss-row">
                     <VerdictBadge verdict={entry.verdict} />
-                    <span className="text-sm text-[#9FB0CC]">
-                      {formatWhen(entry.created_at)}
-                    </span>
+                    <span className="ss-help">{formatWhen(entry.created_at)}</span>
                   </span>
-                  <span className="break-all text-sm text-[#9FB0CC]">
+                  <span className="ss-mono break-all">
                     {entry.source === "zip" ? "Uploaded ZIP" : entry.source}
                   </span>
-                  <span className="flex flex-wrap gap-3 text-sm">
+                  <span className="ss-row" style={{ fontSize: "var(--ss-text-sm)" }}>
                     <span>{entry.finding_count} findings</span>
                     {SEVERITY_ORDER.map((severity) =>
                       entry.counts[severity] > 0 ? (
-                        <span key={severity}>
+                        <span key={severity} className="ss-muted">
                           {entry.counts[severity]} {SEVERITY_LABEL[severity].toLowerCase()}
                         </span>
                       ) : null,
                     )}
                   </span>
-                  <span className="text-sm text-[#4F9CF9]">Open report →</span>
+                  <span
+                    className="ss-row"
+                    style={{ color: "var(--ss-accent)", fontSize: "var(--ss-text-sm)" }}
+                  >
+                    Open report
+                    <Icon name="arrow-right" />
+                  </span>
                 </button>
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="ss-row">
                   {older && (
-                    <Button variant="quiet" onClick={() => onCompare(entry.id, older.id)}>
+                    <Button variant="quiet" size="sm" onClick={() => onCompare(entry.id, older.id)}>
                       Compare with the scan before
                     </Button>
                   )}
                   {isGithub ? (
-                    <Button variant="quiet" onClick={() => onRescan(entry.id)}>
+                    <Button variant="quiet" size="sm" onClick={() => onRescan(entry.id)}>
                       Rescan
                     </Button>
                   ) : (
-                    <span className="text-sm text-[#9FB0CC]">
-                      An uploaded ZIP cannot be fetched again, so upload it again to
-                      compare.
+                    <span className="ss-help">
+                      An uploaded ZIP cannot be fetched again, so upload it again to compare.
                     </span>
                   )}
                 </div>
@@ -180,10 +182,6 @@ export function HistoryScreen({
           })}
         </ul>
       </Panel>
-
-      <div>
-        <Button onClick={onNewScan}>New scan</Button>
-      </div>
     </div>
   );
 }

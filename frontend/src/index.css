@@ -1,14 +1,68 @@
 @import "tailwindcss";
 
-/* Blueprint section 6 colours. */
+/*
+ * ShipSafe design system.
+ *
+ * Every colour, radius, space step and type step lives here. Pages use these
+ * tokens and classes instead of raw values, so the whole app moves together.
+ *
+ * Palette rules:
+ *   - deep navy ground, layered panels, thin borders;
+ *   - exactly one accent (blue-cyan) for anything interactive or key;
+ *   - red, amber and green only ever mean a status;
+ *   - no gradients, no neon, no matrix effects.
+ */
+
 :root {
-  --navy: #0b1220;
-  --panel: #131d31;
-  --text: #eaf0fa;
-  --accent: #4f9cf9;
-  --red: #f0616d;
-  --amber: #f2b84b;
-  --green: #46c08a;
+  color-scheme: dark;
+
+  --ss-bg: #060b16;
+  --ss-bg-raised: #0a1222;
+  --ss-panel: #0f1a2e;
+  --ss-panel-2: #14223a;
+  --ss-panel-3: #1a2b47;
+
+  --ss-line: #1d2b45;
+  --ss-line-strong: #2b3d5e;
+
+  --ss-text: #e7eefb;
+  --ss-text-2: #b6c4dc;
+  --ss-muted: #8c9db9;
+
+  --ss-accent: #38bdf8;
+  --ss-accent-strong: #7dd3fc;
+  --ss-accent-soft: rgba(56, 189, 248, 0.12);
+  --ss-accent-line: rgba(56, 189, 248, 0.38);
+
+  --ss-red: #f0616d;
+  --ss-red-dim: #a84855;
+  --ss-amber: #f2b84b;
+  --ss-green: #46c08a;
+
+  --ss-radius-sm: 6px;
+  --ss-radius: 10px;
+  --ss-radius-lg: 14px;
+
+  --ss-1: 4px;
+  --ss-2: 8px;
+  --ss-3: 12px;
+  --ss-4: 16px;
+  --ss-5: 20px;
+  --ss-6: 24px;
+  --ss-8: 32px;
+
+  --ss-text-xs: 12px;
+  --ss-text-sm: 13px;
+  --ss-text-base: 15px;
+  --ss-text-lg: 18px;
+  --ss-text-xl: 22px;
+  --ss-text-2xl: 28px;
+  --ss-text-3xl: 34px;
+
+  --ss-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas,
+    "Liberation Mono", monospace;
+  --ss-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
 }
 
 html,
@@ -19,32 +73,593 @@ body,
 
 body {
   margin: 0;
-  background-color: var(--navy);
-  color: var(--text);
-  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
-    "Helvetica Neue", Arial, sans-serif;
-  font-size: 18px;
-  line-height: 1.5;
+  background-color: var(--ss-bg);
+  color: var(--ss-text);
+  font-family: var(--ss-sans);
+  font-size: var(--ss-text-base);
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
 }
 
-.panel {
-  background-color: var(--panel);
-  border: 1px solid #22304d;
-  border-radius: 14px;
+/* A file path, a rule id, a command: always monospace. */
+.ss-mono {
+  font-family: var(--ss-mono);
+  font-size: var(--ss-text-sm);
 }
+
+/* ------------------------------------------------------------------ layout */
+
+.ss-shell {
+  display: flex;
+  min-height: 100vh;
+  width: 100%;
+}
+
+.ss-sidebar {
+  display: none;
+}
+
+.ss-topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ss-2) var(--ss-3);
+  padding: var(--ss-3) var(--ss-4);
+  border-bottom: 1px solid var(--ss-line);
+  background-color: var(--ss-bg-raised);
+  position: sticky;
+  top: 0;
+  z-index: 30;
+}
+
+.ss-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  max-width: 1280px;
+  margin: 0 auto;
+  padding: var(--ss-5) var(--ss-4) var(--ss-8);
+  display: flex;
+  flex-direction: column;
+  gap: var(--ss-6);
+}
+
+.ss-column {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+@media (min-width: 900px) {
+  .ss-sidebar {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ss-1);
+    width: 232px;
+    flex: 0 0 232px;
+    padding: var(--ss-5) var(--ss-4);
+    border-right: 1px solid var(--ss-line);
+    background-color: var(--ss-bg-raised);
+    position: sticky;
+    top: 0;
+    height: 100vh;
+    overflow-y: auto;
+  }
+
+  .ss-topbar {
+    display: none;
+  }
+
+  .ss-main {
+    padding: var(--ss-8);
+  }
+}
+
+.ss-nav-link {
+  display: flex;
+  align-items: center;
+  gap: var(--ss-3);
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: var(--ss-radius);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ss-text-2);
+  font-size: var(--ss-text-sm);
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ss-nav-link:hover:not(:disabled) {
+  background-color: var(--ss-panel-2);
+  color: var(--ss-text);
+}
+
+.ss-nav-link[aria-current="page"] {
+  background-color: var(--ss-accent-soft);
+  border-color: var(--ss-accent-line);
+  color: var(--ss-accent-strong);
+}
+
+.ss-nav-link:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.ss-brand {
+  display: flex;
+  align-items: center;
+  gap: var(--ss-2);
+  font-size: var(--ss-text-lg);
+  font-weight: 680;
+  letter-spacing: -0.01em;
+  color: var(--ss-text);
+  background: transparent;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+
+/* ---------------------------------------------------------------- surfaces */
+
+.ss-panel {
+  background-color: var(--ss-panel);
+  border: 1px solid var(--ss-line);
+  border-radius: var(--ss-radius-lg);
+  padding: var(--ss-5);
+}
+
+.ss-panel-2 {
+  background-color: var(--ss-panel-2);
+  border: 1px solid var(--ss-line);
+  border-radius: var(--ss-radius);
+  padding: var(--ss-4);
+}
+
+.ss-panel-flat {
+  background-color: var(--ss-panel);
+  border: 1px solid var(--ss-line);
+  border-radius: var(--ss-radius);
+}
+
+.ss-row {
+  display: flex;
+  align-items: center;
+  gap: var(--ss-2);
+  flex-wrap: wrap;
+}
+
+.ss-divider {
+  height: 1px;
+  background-color: var(--ss-line);
+  border: 0;
+  margin: 0;
+}
+
+/* The only soft glow in the app: the verdict card and the key action. */
+.ss-glow {
+  box-shadow: 0 0 0 1px var(--ss-accent-line), 0 0 26px -10px var(--ss-accent);
+}
+
+/* -------------------------------------------------------------------- type */
+
+.ss-h1 {
+  font-size: var(--ss-text-2xl);
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  line-height: 1.2;
+  margin: 0;
+}
+
+.ss-h2 {
+  font-size: var(--ss-text-lg);
+  font-weight: 620;
+  line-height: 1.3;
+  margin: 0;
+}
+
+.ss-h3 {
+  font-size: var(--ss-text-base);
+  font-weight: 620;
+  margin: 0;
+}
+
+.ss-eyebrow {
+  font-size: var(--ss-text-xs);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ss-muted);
+}
+
+.ss-muted {
+  color: var(--ss-muted);
+}
+
+.ss-body-2 {
+  color: var(--ss-text-2);
+  font-size: var(--ss-text-sm);
+}
+
+.ss-stat {
+  font-size: var(--ss-text-2xl);
+  font-weight: 650;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The colour key beside a severity count, so the donut needs no legend. */
+.ss-legend-dot {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 50%;
+}
+
+/* ---------------------------------------------------------------- controls */
+
+.ss-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--ss-2);
+  border-radius: var(--ss-radius);
+  border: 1px solid transparent;
+  padding: 9px 16px;
+  font-size: var(--ss-text-sm);
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease,
+    color 140ms ease;
+}
+
+.ss-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.ss-btn-primary {
+  background-color: var(--ss-accent);
+  color: #04121f;
+}
+
+.ss-btn-primary:hover:not(:disabled) {
+  background-color: var(--ss-accent-strong);
+}
+
+.ss-btn-quiet {
+  background-color: transparent;
+  border-color: var(--ss-line-strong);
+  color: var(--ss-text);
+}
+
+.ss-btn-quiet:hover:not(:disabled) {
+  border-color: var(--ss-accent);
+  color: var(--ss-accent-strong);
+}
+
+.ss-btn-ghost {
+  background-color: transparent;
+  color: var(--ss-text-2);
+}
+
+.ss-btn-ghost:hover:not(:disabled) {
+  color: var(--ss-text);
+  background-color: var(--ss-panel-2);
+}
+
+.ss-btn-danger {
+  background-color: transparent;
+  border-color: rgba(240, 97, 109, 0.5);
+  color: var(--ss-red);
+}
+
+.ss-btn-danger:hover:not(:disabled) {
+  border-color: var(--ss-red);
+}
+
+.ss-btn-sm {
+  padding: 6px 12px;
+  font-size: var(--ss-text-xs);
+}
+
+.ss-input,
+.ss-select {
+  width: 100%;
+  background-color: var(--ss-bg-raised);
+  border: 1px solid var(--ss-line-strong);
+  border-radius: var(--ss-radius);
+  color: var(--ss-text);
+  padding: 9px 12px;
+  font-size: var(--ss-text-sm);
+}
+
+.ss-input::placeholder {
+  color: var(--ss-muted);
+}
+
+.ss-input[type="file"] {
+  padding: 7px 12px;
+}
+
+.ss-input[type="file"]::file-selector-button {
+  margin-right: var(--ss-3);
+  border: 0;
+  border-radius: var(--ss-radius-sm);
+  background-color: var(--ss-accent);
+  color: #04121f;
+  padding: 5px 10px;
+  font-size: var(--ss-text-xs);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ss-label {
+  font-size: var(--ss-text-sm);
+  font-weight: 600;
+  color: var(--ss-text);
+}
+
+.ss-help {
+  font-size: var(--ss-text-xs);
+  color: var(--ss-muted);
+}
+
+/* ----------------------------------------------------------------- badges */
+
+.ss-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--ss-line-strong);
+  border-radius: var(--ss-radius-sm);
+  padding: 2px 8px;
+  font-size: var(--ss-text-xs);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.ss-badge-neutral {
+  color: var(--ss-text-2);
+}
+
+.ss-badge-accent {
+  border-color: var(--ss-accent-line);
+  color: var(--ss-accent-strong);
+  background-color: var(--ss-accent-soft);
+}
+
+.ss-badge-red {
+  border-color: rgba(240, 97, 109, 0.55);
+  color: var(--ss-red);
+}
+
+.ss-badge-amber {
+  border-color: rgba(242, 184, 75, 0.55);
+  color: var(--ss-amber);
+}
+
+.ss-badge-green {
+  border-color: rgba(70, 192, 138, 0.55);
+  color: var(--ss-green);
+}
+
+/* ------------------------------------------------------------------- code */
+
+.ss-code {
+  overflow-x: auto;
+  background-color: var(--ss-bg);
+  border: 1px solid var(--ss-line);
+  border-radius: var(--ss-radius);
+  padding: var(--ss-3);
+  margin: 0;
+  font-family: var(--ss-mono);
+  font-size: var(--ss-text-xs);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--ss-text);
+}
+
+/* ------------------------------------------------------------------ table */
+
+.ss-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--ss-text-sm);
+}
+
+.ss-table th {
+  text-align: left;
+  font-size: var(--ss-text-xs);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ss-muted);
+  padding: var(--ss-2) var(--ss-3);
+  border-bottom: 1px solid var(--ss-line);
+}
+
+.ss-table td {
+  padding: var(--ss-3);
+  border-bottom: 1px solid var(--ss-line);
+  vertical-align: top;
+}
+
+.ss-table tr:last-child td {
+  border-bottom: 0;
+}
+
+/* ----------------------------------------------------------------- drawer */
+
+.ss-drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  background-color: rgba(3, 7, 15, 0.72);
+  z-index: 40;
+}
+
+.ss-drawer {
+  position: fixed;
+  inset: 0 0 0 auto;
+  width: min(640px, 100vw);
+  background-color: var(--ss-panel);
+  border-left: 1px solid var(--ss-line-strong);
+  z-index: 50;
+  overflow-y: auto;
+  padding: var(--ss-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--ss-5);
+}
+
+/* ----------------------------------------------------------------- states */
+
+.ss-state {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--ss-3);
+}
+
+.ss-alert {
+  border: 1px solid var(--ss-line-strong);
+  border-radius: var(--ss-radius);
+  padding: var(--ss-3) var(--ss-4);
+  font-size: var(--ss-text-sm);
+}
+
+.ss-alert-red {
+  border-color: rgba(240, 97, 109, 0.5);
+  color: var(--ss-red);
+}
+
+.ss-alert-amber {
+  border-color: rgba(242, 184, 75, 0.5);
+  color: var(--ss-amber);
+}
+
+.ss-alert-accent {
+  border-color: var(--ss-accent-line);
+  background-color: var(--ss-accent-soft);
+  color: var(--ss-text);
+}
+
+.ss-progress {
+  height: 6px;
+  width: 100%;
+  overflow: hidden;
+  border-radius: 999px;
+  background-color: var(--ss-line);
+}
+
+.ss-progress > div {
+  height: 100%;
+  border-radius: 999px;
+  background-color: var(--ss-accent);
+  transition: width 400ms ease-out;
+}
+
+/* ------------------------------------------------------------------ focus */
 
 :focus-visible {
-  outline: 3px solid var(--accent);
+  outline: 2px solid var(--ss-accent);
   outline-offset: 2px;
+  border-radius: var(--ss-radius-sm);
 }
 
-/*
- * Progress screen animation. CSS only, no library.
- *
- * The classes are applied by the component only while a scan is running, so
- * removing them stops the motion at once when the scan ends or fails. A reader
- * who asked for reduced motion gets a still picture instead.
- */
+/* ------------------------------------------------------------------ grids */
+
+.ss-grid {
+  display: grid;
+  gap: var(--ss-3);
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+}
+
+.ss-grid-2 {
+  display: grid;
+  gap: var(--ss-4);
+  grid-template-columns: 1fr;
+}
+
+@media (min-width: 900px) {
+  .ss-grid-2 {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+
+.ss-grid-summary {
+  display: grid;
+  gap: var(--ss-4);
+  grid-template-columns: 1fr;
+}
+
+@media (min-width: 900px) {
+  .ss-grid-summary {
+    /* Wide enough for "Findings by severity" to sit on one line. */
+    grid-template-columns: 260px minmax(0, 1fr);
+  }
+}
+
+/* Five counts — total plus four severities — on one row when there is room. */
+.ss-grid-counts {
+  display: grid;
+  gap: var(--ss-3);
+  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+}
+
+.ss-grid-scanners {
+  display: grid;
+  gap: var(--ss-3);
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+}
+
+/* ------------------------------------------------------------------ lists */
+
+.ss-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ss-3);
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.ss-bullets {
+  margin: 0;
+  padding-left: 1.1rem;
+  color: var(--ss-text-2);
+  font-size: var(--ss-text-sm);
+}
+
+.ss-bullets li {
+  margin: var(--ss-1) 0;
+}
+
+/* A clickable finding row. */
+.ss-finding-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ss-2);
+  width: 100%;
+  text-align: left;
+  background-color: var(--ss-panel-2);
+  border: 1px solid var(--ss-line);
+  border-radius: var(--ss-radius);
+  padding: var(--ss-4);
+  cursor: pointer;
+  transition: border-color 140ms ease;
+}
+
+.ss-finding-row:hover {
+  border-color: var(--ss-accent-line);
+}
+
+/* ----------------------------------------------------------------- motion */
 
 @keyframes ss-rotate {
   from {
@@ -67,6 +682,17 @@ body {
   }
 }
 
+@keyframes ss-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
 .ss-sweep {
   transform-origin: 48px 46px;
   animation: ss-rotate 2.4s linear infinite;
@@ -81,15 +707,34 @@ body {
   animation: ss-rotate 1s linear infinite;
 }
 
+.ss-enter {
+  animation: ss-fade-in 160ms ease-out both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .ss-sweep,
   .ss-pulse,
-  .ss-spin {
+  .ss-spin,
+  .ss-enter {
     animation: none;
   }
 
-  /* The bar still fills, but it snaps rather than sliding. */
-  [role="progressbar"] > div {
-    transition: none;
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
   }
+}
+
+/* A screen reader can reach this; a mouse never sees it. */
+.ss-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }

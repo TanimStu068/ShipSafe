@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { Alert, Button, Icon, Panel } from "./ui";
 
 type LoginScreenProps = {
   busy: boolean;
@@ -7,6 +8,12 @@ type LoginScreenProps = {
   onSubmit: (password: string) => Promise<string | null>;
 };
 
+/**
+ * The login screen: one password field, one button, and nothing else.
+ *
+ * The password is never stored here beyond the field's own value, and it is
+ * cleared as soon as the server refuses it.
+ */
 export function LoginScreen({
   busy,
   loginConfigured,
@@ -27,43 +34,48 @@ export function LoginScreen({
   }
 
   return (
-    <section className="panel flex flex-col gap-4 p-6">
-      <h2 className="text-2xl font-semibold">Log in</h2>
-      <p className="text-[#9FB0CC]">{reason}</p>
+    <div className="mx-auto flex w-full max-w-md flex-col gap-6 py-6">
+      <div className="flex flex-col items-start gap-2">
+        <span className="ss-row ss-badge ss-badge-accent">
+          <Icon name="shield" />
+          ShipSafe
+        </span>
+        <h1 className="ss-h1">Log in</h1>
+        <p className="ss-body-2">{reason}</p>
+      </div>
 
-      {loginConfigured ? (
-        <form className="flex flex-col gap-3" onSubmit={handleSubmit}>
-          <label className="flex flex-col gap-1.5" htmlFor="app-password">
-            <span>App password</span>
-            <input
-              id="app-password"
-              name="password"
-              type="password"
-              autoComplete="current-password"
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-              className="rounded-lg border border-[#22304D] bg-[#0B1220] px-3.5 py-2.5"
-            />
-          </label>
-          <button
-            type="submit"
-            disabled={busy || password.length === 0}
-            className="self-start rounded-lg bg-[#4F9CF9] px-5 py-2.5 font-semibold text-[#0B1220] disabled:opacity-60"
-          >
-            {busy ? "Checking…" : "Log in"}
-          </button>
-        </form>
-      ) : (
-        <p role="alert" className="text-[#F2B84B]">
-          Login is unavailable until APP_PASSWORD is set on the server.
-        </p>
-      )}
+      <Panel className="flex flex-col gap-4">
+        {loginConfigured ? (
+          <form className="flex flex-col gap-4" onSubmit={handleSubmit}>
+            <div className="flex flex-col gap-2">
+              <label className="ss-label" htmlFor="app-password">
+                App password
+              </label>
+              <input
+                id="app-password"
+                name="password"
+                type="password"
+                autoComplete="current-password"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                className="ss-input"
+              />
+              <span className="ss-help">
+                Set by APP_PASSWORD on the server. It is checked there, never here.
+              </span>
+            </div>
+            <Button type="submit" disabled={busy || password.length === 0}>
+              {busy ? "Checking…" : "Log in"}
+            </Button>
+          </form>
+        ) : (
+          <Alert tone="amber">
+            Login is unavailable until APP_PASSWORD is set on the server.
+          </Alert>
+        )}
 
-      {error && (
-        <p role="alert" className="text-[#F0616D]">
-          {error}
-        </p>
-      )}
-    </section>
+        {error && <Alert tone="red">{error}</Alert>}
+      </Panel>
+    </div>
   );
 }

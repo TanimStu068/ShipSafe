@@ -93,16 +93,26 @@ export function CompareScreen({
 
   return (
     <div className="flex flex-col gap-6">
-      <Panel className="flex flex-col gap-4">
-        <Heading level={1}>Comparison</Heading>
-        <p className="text-[#9FB0CC]">
-          The newer scan on the left of each pair is compared with the earlier one.
+      <header className="flex flex-col gap-2">
+        <h1 className="ss-h1">Comparison</h1>
+        <p className="ss-body-2">
+          The newer scan is compared with the earlier one. A finding counts as fixed
+          only when the newer scan looked where it was.
         </p>
-        <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
-          <VerdictPair label="Earlier" verdict={comparison.old_verdict} />
-          <VerdictPair label="Newer" verdict={comparison.new_verdict} />
+      </header>
+
+      <Panel className="flex flex-col gap-4">
+        <div className="ss-grid-2">
+          <div className="ss-panel-2 flex flex-col gap-2">
+            <span className="ss-eyebrow">Earlier</span>
+            <VerdictBadge verdict={comparison.old_verdict} />
+          </div>
+          <div className="ss-panel-2 flex flex-col gap-2">
+            <span className="ss-eyebrow">Newer</span>
+            <VerdictBadge verdict={comparison.new_verdict} />
+          </div>
         </div>
-        <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <dl className="ss-grid">
           <CountTile label="Fixed" value={comparison.counts.fixed} />
           <CountTile label="Remaining" value={comparison.counts.remaining} />
           <CountTile label="New" value={comparison.counts.new} />
@@ -116,7 +126,7 @@ export function CompareScreen({
       {comparison.notes.length > 0 && (
         <Panel className="flex flex-col gap-3">
           <Heading level={2}>What was not checked</Heading>
-          <ul className="list-disc pl-5 text-[#9FB0CC]">
+          <ul className="ss-bullets">
             {comparison.notes.map((note) => (
               <li key={note}>{note}</li>
             ))}
@@ -150,30 +160,20 @@ export function CompareScreen({
         showReason
       />
 
-      <div className="flex flex-wrap gap-3">
-        <Button onClick={() => onBackToReport(scanId)}>Back to report</Button>
-        <Button variant="quiet" onClick={onNewScan}>
-          New scan
+      <div className="ss-row">
+        <Button onClick={() => onBackToReport(scanId)} icon="arrow-left">
+          Back to report
         </Button>
       </div>
     </div>
   );
 }
 
-function VerdictPair({ label, verdict }: { label: string; verdict: string }) {
-  return (
-    <div className="flex flex-wrap items-center gap-2">
-      <span className="text-sm text-[#9FB0CC]">{label}</span>
-      <VerdictBadge verdict={verdict} />
-    </div>
-  );
-}
-
 function CountTile({ label, value }: { label: string; value: number }) {
   return (
-    <div className="rounded-lg border border-[#22304D] p-3">
-      <dt className="text-sm text-[#9FB0CC]">{label}</dt>
-      <dd className="text-3xl font-bold">{value}</dd>
+    <div className="ss-panel-2 flex flex-col gap-1">
+      <dt className="ss-body-2">{label}</dt>
+      <dd className="ss-stat">{value}</dd>
     </div>
   );
 }
@@ -193,32 +193,31 @@ function Bucket({
 }) {
   return (
     <Panel className="flex flex-col gap-4">
-      <Heading level={2}>{title}</Heading>
-      <p className="text-[#9FB0CC]">{detail}</p>
+      <div className="flex flex-col gap-1">
+        <Heading level={2}>{title}</Heading>
+        <p className="ss-body-2">{detail}</p>
+      </div>
       {items.length === 0 ? (
-        <p className="text-[#9FB0CC]">{emptyText}</p>
+        <p className="ss-body-2">{emptyText}</p>
       ) : (
-        <ul className="flex flex-col gap-3">
+        <ul className="ss-list">
           {items.map((item, index) => (
-            <li
-              key={`${item.fingerprint}-${index}`}
-              className="flex flex-col gap-2 rounded-lg border border-[#22304D] p-4"
-            >
-              <span className="flex flex-wrap items-center gap-2">
+            <li key={`${item.fingerprint}-${index}`} className="ss-panel-2 flex flex-col gap-2">
+              <span className="ss-row">
                 <SeverityBadge severity={item.severity} />
                 <ScannerBadge scanner={item.scanner} />
-                <span className="break-all font-mono text-sm text-[#9FB0CC]">
+                <span className="ss-mono break-all ss-muted">
                   {item.file} · line {item.line}
                 </span>
               </span>
-              <span className="font-semibold">{item.rule}</span>
+              <span style={{ fontWeight: 600 }}>{item.rule}</span>
               {item.subject ? (
-                <span className="text-sm text-[#9FB0CC]">
+                <span className="ss-body-2">
                   {SCANNER_LABEL[item.scanner]}: {item.subject}
                 </span>
               ) : null}
               {showReason && item.reason_text ? (
-                <span className="text-[#F2B84B]">{item.reason_text}</span>
+                <span style={{ color: "var(--ss-amber)" }}>{item.reason_text}</span>
               ) : null}
             </li>
           ))}

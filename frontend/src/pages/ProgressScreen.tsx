@@ -1,12 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import {
   ApiError,
-  getScan,
   getScanProgress,
   startRescan,
   startScan,
   type ScanJob,
-  type ScanReport,
   type Stage,
   type StageKey,
 } from "../api";
@@ -14,10 +12,10 @@ import {
   Button,
   ErrorBlock,
   Heading,
+  Icon,
   Panel,
   SCANNER_ORDER,
-  ScannerStateRow,
-  StateIcon,
+  ScannerCard,
 } from "../components/ui";
 
 const POLL_INTERVAL_MS = 400;
@@ -115,7 +113,6 @@ export function ProgressScreen({
   const [error, setError] = useState<string | null>(null);
   const [timedOut, setTimedOut] = useState(false);
   const startedRef = useRef(false);
-  const doneRef = useRef(false);
 
   useEffect(() => {
     if (startedRef.current) return;
@@ -146,7 +143,6 @@ export function ProgressScreen({
       if (cancelled) return;
       setJob(current);
       if (current.status === "done" && current.scan_id) {
-        doneRef.current = true;
         onDone(current.scan_id);
         return;
       }
@@ -218,65 +214,68 @@ export function ProgressScreen({
   const scanning = job === null || job.status === "running";
 
   return (
-    <Panel className="flex flex-col gap-5">
-      <div className="flex flex-wrap items-center gap-4">
-        <Radar active={scanning} />
-        <div className="flex min-w-0 flex-1 flex-col gap-2">
-          <Heading level={1}>Scanning</Heading>
-          <p className="text-[#9FB0CC]" role="status" aria-live="polite">
-            {job
-              ? rescanOf
-                ? "ShipSafe is scanning the same repository again. Nothing is installed or run."
-                : "ShipSafe is checking the code. Nothing is installed or run."
-              : "Starting the scan…"}
+    <div className="flex flex-col gap-6">
+      <Panel className="flex flex-col gap-5">
+        <div className="ss-row" style={{ gap: "var(--ss-4)", flexWrap: "nowrap" }}>
+          <Radar active={scanning} />
+          <div className="flex min-w-0 flex-1 flex-col gap-2">
+            <Heading level={1}>Scanning</Heading>
+            <p className="ss-body-2" role="status" aria-live="polite">
+              {job
+                ? rescanOf
+                  ? "ShipSafe is scanning the same repository again. Nothing is installed or run."
+                  : "ShipSafe is checking the code. Nothing is installed or run."
+                : "Starting the scan…"}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-col gap-2">
+          <div
+            className="ss-progress"
+            role="progressbar"
+            aria-label="Scan progress"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={progress}
+          >
+            <div style={{ width: `${progress}%` }} />
+          </div>
+          <p className="ss-help">
+            {finished} of {STAGE_ORDER.length} steps finished
           </p>
         </div>
-      </div>
 
-      <div className="flex flex-col gap-2">
-        <div
-          className="h-2 w-full overflow-hidden rounded-full bg-[#22304D]"
-          role="progressbar"
-          aria-label="Scan progress"
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={progress}
-        >
-          <div
-            className="h-full rounded-full bg-[#4F9CF9] transition-[width] duration-500 ease-out"
-            style={{ width: `${progress}%` }}
-          />
+        <ol aria-label="Scan steps" className="ss-list">
+          {STAGE_ORDER.map((key) => (
+            <StageRow
+              key={key}
+              label={stageLabel(key, stages[key] ?? EMPTY_STAGES[key])}
+              stage={stages[key] ?? EMPTY_STAGES[key]}
+            />
+          ))}
+        </ol>
+
+        <div className="ss-row">
+          <Button variant="quiet" onClick={onCancelled}>
+            Stop watching
+          </Button>
         </div>
-        <p className="text-sm text-[#9FB0CC]">
-          {finished} of {STAGE_ORDER.length} steps finished
-        </p>
-      </div>
+      </Panel>
 
-      <ol aria-label="Scan steps" className="flex flex-col">
-        {STAGE_ORDER.map((key) => (
-          <StageRow key={key} label={stageLabel(key, stages[key] ?? EMPTY_STAGES[key])} stage={stages[key] ?? EMPTY_STAGES[key]} />
-        ))}
-      </ol>
-
-      <div className="flex flex-col">
+      <Panel className="flex flex-col gap-4">
         <Heading level={2}>Scanners</Heading>
-        <ul aria-label="Scanner progress" className="flex flex-col">
+        <ul aria-label="Scanner progress" className="ss-grid-scanners ss-list">
           {SCANNER_ORDER.map((scanner) => (
-            <ScannerStateRow
+            <ScannerCard
               key={scanner}
               scanner={scanner}
               state={job?.scanners[scanner] ?? "waiting"}
             />
           ))}
         </ul>
-      </div>
-
-      <div className="flex flex-wrap gap-3">
-        <Button variant="quiet" onClick={onCancelled}>
-          Stop watching
-        </Button>
-      </div>
-    </Panel>
+      </Panel>
+    </div>
   );
 }
 
@@ -285,17 +284,28 @@ function StageRow({ label, stage }: { label: string; stage: Stage }) {
   const state = stage.state;
   const view =
     state === "done"
-      ? { icon: "✓", colour: "#46C08A", word: "Done" }
+      ? { icon: "check" as const, colour: "var(--ss-green)", word: "Done" }
       : state === "running"
-        ? { icon: "◌", colour: "#4F9CF9", word: "Running" }
+        ? { icon: "spinner" as const, colour: "var(--ss-accent)", word: "Running" }
         : state === "failed"
-          ? { icon: "✕", colour: "#F0616D", word: "Failed" }
-          : { icon: "·", colour: "#9FB0CC", word: "Waiting" };
+          ? { icon: "cross" as const, colour: "var(--ss-red)", word: "Failed" }
+          : { icon: "dot" as const, colour: "var(--ss-muted)", word: "Waiting" };
   return (
-    <li className="flex flex-wrap items-center justify-between gap-2 border-b border-[#22304D] py-3 last:border-b-0">
-      <span className={state === "waiting" ? "text-[#9FB0CC]" : undefined}>{label}</span>
-      <span className="font-semibold" style={{ color: view.colour }}>
-        <StateIcon icon={view.icon} spinning={state === "running"} />
+    <li
+      className="ss-row"
+      style={{
+        justifyContent: "space-between",
+        gap: "var(--ss-3)",
+        borderBottom: "1px solid var(--ss-line)",
+        paddingBottom: "var(--ss-2)",
+      }}
+    >
+      <span className={state === "waiting" ? "ss-muted" : undefined}>{label}</span>
+      <span
+        className="ss-row"
+        style={{ color: view.colour, fontWeight: 600, fontSize: "var(--ss-text-sm)" }}
+      >
+        <Icon name={view.icon} spinning={state === "running"} />
         {view.word}
       </span>
     </li>
@@ -305,39 +315,35 @@ function StageRow({ label, stage }: { label: string; stage: Stage }) {
 /**
  * A shield with a sweeping radar line, drawn in SVG.
  *
- * It only moves while a scan is running: the animation is stopped the moment
- * the scan ends or fails, and it never runs for a reader who asked for reduced
+ * It only moves while a scan is running: the animation stops the moment the
+ * scan ends or fails, and it never runs for a reader who asked for reduced
  * motion.
  */
 function Radar({ active }: { active: boolean }) {
   return (
     <svg
       viewBox="0 0 96 96"
-      className="h-20 w-20 shrink-0 sm:h-24 sm:w-24"
+      className="h-20 w-20 shrink-0"
       role="img"
       aria-label={active ? "Scan in progress" : "Scan finished"}
     >
       <path
         d="M48 6 82 20v26c0 22-14 36-34 44C28 82 14 68 14 46V20z"
-        fill="#0B1220"
-        stroke="#22304D"
+        fill="var(--ss-bg)"
+        stroke="var(--ss-line-strong)"
         strokeWidth="3"
       />
-      <circle cx="48" cy="46" r="24" fill="none" stroke="#22304D" strokeWidth="2" />
-      <circle cx="48" cy="46" r="14" fill="none" stroke="#22304D" strokeWidth="2" />
+      <circle cx="48" cy="46" r="24" fill="none" stroke="var(--ss-line)" strokeWidth="2" />
+      <circle cx="48" cy="46" r="14" fill="none" stroke="var(--ss-line)" strokeWidth="2" />
       {active && (
         <g className="ss-sweep">
-          <path
-            d="M48 46 48 22A24 24 0 0 1 68 34z"
-            fill="#4F9CF9"
-            fillOpacity="0.28"
-          />
+          <path d="M48 46 48 22A24 24 0 0 1 68 34z" fill="var(--ss-accent)" fillOpacity="0.22" />
           <line
             x1="48"
             y1="46"
             x2="48"
             y2="22"
-            stroke="#4F9CF9"
+            stroke="var(--ss-accent)"
             strokeWidth="2"
             strokeLinecap="round"
           />
@@ -347,7 +353,7 @@ function Radar({ active }: { active: boolean }) {
         cx="48"
         cy="46"
         r="4"
-        fill={active ? "#4F9CF9" : "#46C08A"}
+        fill={active ? "var(--ss-accent)" : "var(--ss-green)"}
         className={active ? "ss-pulse" : undefined}
       />
     </svg>
@@ -385,10 +391,10 @@ function ScanFailed({
   return (
     <Panel className="flex flex-col gap-4">
       <Heading level={1}>The scan did not finish</Heading>
-      <p role="alert" className="text-[#F0616D]">
+      <p role="alert" style={{ color: "var(--ss-red)" }}>
         {detail}
       </p>
-      <div className="flex flex-wrap gap-3">
+      <div className="ss-row">
         <Button onClick={onRetry}>Retry</Button>
         {canUploadInstead && (
           <Button variant="quiet" onClick={onUploadInstead}>
@@ -401,45 +407,4 @@ function ScanFailed({
       </div>
     </Panel>
   );
-}
-
-/** Used by the Report screen when it is still fetching a finished scan. */
-export function useScanReport(scanId: string | null) {
-  const [report, setReport] = useState<ScanReport | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(scanId !== null);
-  const [attempt, setAttempt] = useState(0);
-
-  useEffect(() => {
-    if (scanId === null) {
-      setReport(null);
-      setLoading(false);
-      return;
-    }
-    let cancelled = false;
-    setLoading(true);
-    setError(null);
-    getScan(scanId)
-      .then((value) => {
-        if (!cancelled) {
-          setReport(value);
-          setLoading(false);
-        }
-      })
-      .catch((cause: unknown) => {
-        if (cancelled) return;
-        setError(cause instanceof ApiError ? cause.message : "The report could not be loaded.");
-        setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [scanId, attempt]);
-
-  return {
-    report,
-    error,
-    loading,
-    retry: () => setAttempt((value) => value + 1),
-  };
 }
